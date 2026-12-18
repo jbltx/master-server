@@ -15,12 +15,10 @@ import (
 
 	"github.com/jbltx/master-server/config"
 
-	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/v2/bson"
 
-	"go.mongodb.org/mongo-driver/bson"
-
-	"go.mongodb.org/mongo-driver/mongo"
-	"go.mongodb.org/mongo-driver/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 var gameServersCollection *mongo.Collection
@@ -37,18 +35,18 @@ func NewMasterServer(cfg config.Config) *MasterServer {
 }
 
 type GameServer struct {
-	ID                primitive.ObjectID `bson:"_id,omitempty"`
-	EndpointID        int64              `bson:"endpointID,omitempty"`
-	IP                string             `bson:"ip,omitempty"`
-	Port              int32              `bson:"port,omitempty"`
-	LastHeartbeatDate time.Time          `bson:"lastHeartbeatDate,omitempty"`
+	ID                bson.ObjectID `bson:"_id,omitempty"`
+	EndpointID        int64         `bson:"endpointID,omitempty"`
+	IP                string        `bson:"ip,omitempty"`
+	Port              int32         `bson:"port,omitempty"`
+	LastHeartbeatDate time.Time     `bson:"lastHeartbeatDate,omitempty"`
 }
 
 type Challenge struct {
-	ID         primitive.ObjectID `bson:"_id,omitempty"`
-	EndpointID int64              `bson:"endpointID,omitempty"`
-	Value      int32              `bson:"value,omitempty"`
-	UpdatedAt  time.Time          `bson:"updatedAt,omitempty"`
+	ID         bson.ObjectID `bson:"_id,omitempty"`
+	EndpointID int64         `bson:"endpointID,omitempty"`
+	Value      int32         `bson:"value,omitempty"`
+	UpdatedAt  time.Time     `bson:"updatedAt,omitempty"`
 }
 
 type ServerEndpoint struct {
@@ -98,8 +96,8 @@ func handleServerListRequest(buffer []byte, endpoint *ServerEndpoint) []byte {
 	response := new(bytes.Buffer)
 	response.Write(valve.ServerListHeader)
 
-	opts := options.Find().SetSort(bson.D{{"endpointID", 1}}).SetLimit(config.ServerListMaxCount)
-	filter := bson.D{{"endpointID", bson.D{{"$gt", endpoint.Uint64()}}}}
+	opts := options.Find().SetSort(bson.D{{Key: "endpointID", Value: 1}}).SetLimit(config.ServerListMaxCount)
+	filter := bson.D{{Key: "endpointID", Value: bson.D{{Key: "$gt", Value: endpoint.Uint64()}}}}
 	cursor, err := gameServersCollection.Find(context.TODO(), filter, opts)
 
 	if err != nil {
@@ -129,9 +127,9 @@ func handleJoinRequest(endpoint *ServerEndpoint) []byte {
 	response.Write(valve.ChallengeHeader)
 	challengeNumber := int32(rand.Int())
 	binary.Write(response, binary.BigEndian, challengeNumber)
-	opts := options.Update().SetUpsert(true) // create a new document if not already here
-	filter := bson.D{{"endpointID", endpoint.Uint64()}}
-	update := bson.D{{"$set", bson.D{{"value", challengeNumber}, {"updatedAt", time.Now()}}}}
+	opts := options.UpdateOne().SetUpsert(true) // create a new document if not already here
+	filter := bson.D{{Key: "endpointID", Value: endpoint.Uint64()}}
+	update := bson.D{{Key: "$set", Value: bson.D{{Key: "value", Value: challengeNumber}, {Key: "updatedAt", Value: time.Now()}}}}
 	res, err := challengesCollection.UpdateOne(context.TODO(), filter, update, opts)
 	if err != nil {
 		log.Fatal(err)
@@ -145,7 +143,7 @@ func handleJoinRequest(endpoint *ServerEndpoint) []byte {
 }
 
 func handleQuitRequest(endpoint *ServerEndpoint) {
-	res, err := gameServersCollection.DeleteOne(context.TODO(), bson.D{{"endpointID", endpoint.Uint64()}})
+	res, err := gameServersCollection.DeleteOne(context.TODO(), bson.D{{Key: "endpointID", Value: endpoint.Uint64()}})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -162,7 +160,7 @@ func handleChallengeRequest(req []byte, endpoint *ServerEndpoint) {
 	if err != nil {
 		log.Fatal(err)
 	}
-	filter := bson.D{{"endpointID", endpoint.Uint64()}}
+	filter := bson.D{{Key: "endpointID", Value: endpoint.Uint64()}}
 	var challengeEntry Challenge
 	err = challengesCollection.FindOne(context.TODO(), filter).Decode(&challengeEntry)
 	if err != nil {
@@ -184,7 +182,7 @@ func handleChallengeRequest(req []byte, endpoint *ServerEndpoint) {
 			Port:              int32(endpoint.Port),
 			LastHeartbeatDate: time.Now(),
 		}
-		opts := options.Update().SetUpsert(true) // create a new document if not already here
+		opts := options.UpdateOne().SetUpsert(true) // create a new document if not already here
 		update := bson.D{{Key: "$set", Value: gameServer}}
 		res, err := gameServersCollection.UpdateOne(context.TODO(), filter, update, opts)
 		if err != nil {
@@ -326,10 +324,9 @@ func handleChallengeRequest(req []byte, endpoint *ServerEndpoint) {
 
 func (ms *MasterServer) Listen() error {
 
-	mongoClient, err := mongo.NewClient(options.Client().ApplyURI(ms.cfg.Database.URL))
+	mongoClient, err := mongo.Connect(options.Client().ApplyURI(ms.cfg.Database.URL))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	err = mongoClient.Connect(ctx)
 	defer func() {
 		if err = mongoClient.Disconnect(ctx); err != nil {
 			panic(err)
@@ -404,6 +401,4 @@ func (ms *MasterServer) Listen() error {
 			_, err = connection.WriteToUDP(response, addr)
 		}
 	}
-
-	return nil
 }

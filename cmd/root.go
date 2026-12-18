@@ -13,9 +13,7 @@ import (
 
 	"github.com/AlecAivazis/survey/v2/terminal"
 
-	"github.com/mitchellh/go-homedir"
-
-	"gopkg.in/yaml.v2"
+	"gopkg.in/yaml.v3"
 
 	"github.com/AlecAivazis/survey/v2"
 	"github.com/spf13/cobra"
@@ -87,7 +85,7 @@ func initConfig() {
 		}
 	}
 
-	homeDir, err := homedir.Dir()
+	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		log.Printf("Unable to find home directory for configuration file path: %v", err)
 	} else {
