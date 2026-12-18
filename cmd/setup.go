@@ -1,0 +1,176 @@
+package cmd
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+
+	"github.com/AlecAivazis/survey/v2"
+	"github.com/AlecAivazis/survey/v2/terminal"
+
+	"github.com/jbltx/master-server/config"
+)
+
+// setupAnswers are the values the interactive setup collects.
+type setupAnswers struct {
+	Port         string
+	Domain       string
+	Driver       string
+	DatabaseURL  string `survey:"database_url"`
+	DatabaseName string `survey:"database_name"`
+}
+
+// setupDefaults returns the answers to offer as defaults for cfg.
+func setupDefaults(cfg config.Config) setupAnswers {
+	def := config.NewDefaultConfig()
+	a := setupAnswers{
+		Port:         strconv.Itoa(int(cfg.Port)),
+		Domain:       cfg.Domain,
+		Driver:       cfg.Database.EffectiveDriver(),
+		DatabaseURL:  cfg.Database.URL,
+		DatabaseName: cfg.Database.Name,
+	}
+	if cfg.Port == 0 {
+		a.Port = strconv.Itoa(int(def.Port))
+	}
+	if a.Domain == "" {
+		a.Domain = def.Domain
+	}
+	if a.Driver != config.DriverMemory && a.Driver != config.DriverMongo {
+		a.Driver = config.DriverMemory
+	}
+	return a
+}
+
+// validatePort accepts a decimal integer between 1 and 65535.
+func validatePort(val any) error {
+	s, _ := val.(string)
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || n < 1 || n > 65535 {
+		return errors.New("the port must be an integer between 1 and 65535")
+	}
+	return nil
+}
+
+// applySetup returns cfg with the answers applied and non-positive
+// expirations replaced by the defaults.
+func applySetup(cfg config.Config, a setupAnswers) (config.Config, error) {
+	if err := validatePort(a.Port); err != nil {
+		return cfg, err
+	}
+	port, _ := strconv.Atoi(strings.TrimSpace(a.Port))
+	cfg.Port = uint16(port)
+	cfg.Domain = strings.TrimSpace(a.Domain)
+	cfg.Database.Driver = a.Driver
+	if a.Driver == config.DriverMongo {
+		cfg.Database.URL = strings.TrimSpace(a.DatabaseURL)
+		cfg.Database.Name = strings.TrimSpace(a.DatabaseName)
+	}
+	return fixExpirations(cfg), nil
+}
+
+// fixExpirations replaces non-positive expirations with the defaults.
+func fixExpirations(cfg config.Config) config.Config {
+	def := config.NewDefaultConfig()
+	if cfg.HeartbeatExpiration <= 0 {
+		cfg.HeartbeatExpiration = def.HeartbeatExpiration
+	}
+	if cfg.ChallengeExpiration <= 0 {
+		cfg.ChallengeExpiration = def.ChallengeExpiration
+	}
+	return cfg
+}
+
+// errSetupCancelled is returned by askSetup when the user presses Ctrl-C.
+var errSetupCancelled = errors.New("setup cancelled")
+
+// askSetup prompts on the terminal for the setup answers, starting from cfg.
+func askSetup(cfg config.Config, out io.Writer) (config.Config, error) {
+	fmt.Fprintln(out, "Beginning interactive setup.")
+	a := setupDefaults(cfg)
+	questions := []*survey.Question{
+		{
+			Name: "port",
+			Prompt: &survey.Input{
+				Message: "Port to listen on (the -p flag overrides it)",
+				Default: a.Port,
+			},
+			Validate: validatePort,
+		},
+		{
+			Name: "domain",
+			Prompt: &survey.Input{
+				Message: "Domain name of the server",
+				Default: a.Domain,
+			},
+			Validate: survey.Required,
+		},
+		{
+			Name: "driver",
+			Prompt: &survey.Select{
+				Message: "Storage driver",
+				Options: []string{config.DriverMemory, config.DriverMongo},
+				Default: a.Driver,
+			},
+		},
+	}
+	if err := survey.Ask(questions, &a); err != nil {
+		return cfg, setupErr(err)
+	}
+	if a.Driver == config.DriverMongo {
+		mongoQuestions := []*survey.Question{
+			{
+				Name: "database_url",
+				Prompt: &survey.Input{
+					Message: "MongoDB URL",
+					Default: a.DatabaseURL,
+					Help:    "For example mongodb://<user>:<password>@<host>[:<port>]",
+				},
+				Validate: survey.Required,
+			},
+			{
+				Name: "database_name",
+				Prompt: &survey.Input{
+					Message: "MongoDB database name",
+					Default: a.DatabaseName,
+				},
+				Validate: survey.Required,
+			},
+		}
+		if err := survey.Ask(mongoQuestions, &a); err != nil {
+			return cfg, setupErr(err)
+		}
+	}
+	return applySetup(cfg, a)
+}
+
+func setupErr(err error) error {
+	if errors.Is(err, terminal.InterruptErr) {
+		return errSetupCancelled
+	}
+	return err
+}
+
+// runSetup prompts, then saves the result to path with mode 0600. A
+// cancelled setup prints a message, saves nothing and returns nil. The
+// boolean reports whether the config was saved.
+func runSetup(cfg config.Config, path string, out io.Writer) (bool, error) {
+	newCfg, err := askSetup(cfg, out)
+	if errors.Is(err, errSetupCancelled) {
+		fmt.Fprintln(out, "Setup cancelled.")
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("interactive setup: %w", err)
+	}
+	if err := newCfg.Validate(); err != nil {
+		return false, err
+	}
+	if err := writeConfigFile(path, newCfg, true); err != nil {
+		return false, fmt.Errorf("save config: %w", err)
+	}
+	fmt.Fprintf(out, "Configuration saved to %s.\n", path)
+	return true, nil
+}
