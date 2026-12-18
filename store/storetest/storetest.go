@@ -45,6 +45,7 @@ func Run(t *testing.T, open func(t *testing.T, opts store.Options) store.Store) 
 	t.Run("ListOrder", func(t *testing.T) { testListOrder(t, long(t)) })
 	t.Run("ListPaging", func(t *testing.T) { testListPaging(t, long(t)) })
 	t.Run("ListMatch", func(t *testing.T) { testListMatch(t, long(t)) })
+	t.Run("ListMatchOrder", func(t *testing.T) { testListMatchOrder(t, long(t)) })
 	t.Run("ServerExpiry", func(t *testing.T) {
 		testServerExpiry(t, newStore(t, shortExpiration, longExpiration))
 	})
@@ -324,5 +325,54 @@ func testConcurrent(t *testing.T, s store.Store) {
 	want := workers * (perWorker - perWorker/5)
 	if l := list(t, s, valve.Endpoint{}, 1000, nil); len(l) != want {
 		t.Fatalf("listed %d, want %d", len(l), want)
+	}
+}
+
+// testListMatchOrder checks that match sees each server at most once, in
+// ascending key order. match shares unsynchronised state with the test, so
+// calls from another goroutine show up as data races under -race.
+func testListMatchOrder(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	for _, ep := range []valve.Endpoint{
+		endpoint(10, 0, 0, 2, 1), endpoint(10, 0, 0, 1, 2), endpoint(10, 0, 0, 1, 1),
+		endpoint(9, 9, 9, 9, 9), endpoint(10, 0, 0, 3, 7), endpoint(10, 0, 0, 2, 5),
+	} {
+		_, err := s.UpsertServer(ctx, ep, valve.ServerInfo{})
+		must(t, err)
+	}
+	for _, tc := range []struct {
+		after valve.Endpoint
+		limit int
+	}{{valve.Endpoint{}, 100}, {valve.Endpoint{}, 2}, {endpoint(10, 0, 0, 1, 2), 100}} {
+		var seen []valve.Endpoint
+		calls := map[valve.Endpoint]int{}
+		match := func(srv store.Server) bool {
+			seen = append(seen, srv.Endpoint)
+			calls[srv.Endpoint]++
+			return srv.Endpoint.Port%2 == 1 // accept odd ports
+		}
+		got := list(t, s, tc.after, tc.limit, match)
+		for ep, n := range calls {
+			if n > 1 {
+				t.Errorf("after %v limit %d: match called %d times for %v", tc.after, tc.limit, n, ep)
+			}
+		}
+		for i := 1; i < len(seen); i++ {
+			if seen[i-1].Key() >= seen[i].Key() {
+				t.Errorf("after %v limit %d: match calls not ascending: %v", tc.after, tc.limit, seen)
+				break
+			}
+		}
+		for _, ep := range seen {
+			if ep.Key() <= tc.after.Key() {
+				t.Errorf("after %v limit %d: match called for %v", tc.after, tc.limit, ep)
+			}
+		}
+		// Every returned server was offered to match.
+		for _, srv := range got {
+			if calls[srv.Endpoint] != 1 {
+				t.Errorf("after %v limit %d: %v returned without one match call", tc.after, tc.limit, srv.Endpoint)
+			}
+		}
 	}
 }

@@ -25,8 +25,16 @@ func newMemStore() *memory.Store {
 }
 
 // start runs a server on a loopback socket and stops it at test cleanup,
-// asserting that Serve returns nil.
+// asserting that Serve returns nil. Rate limits are off unless opts turn
+// them on.
 func start(t *testing.T, st store.Store, opts ...Option) string {
+	t.Helper()
+	_, addr := startServer(t, st, opts...)
+	return addr
+}
+
+// startServer is start that also returns the Server.
+func startServer(t *testing.T, st store.Store, opts ...Option) (*Server, string) {
 	t.Helper()
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -34,8 +42,9 @@ func start(t *testing.T, st store.Store, opts ...Option) string {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	opts = append([]Option{WithLogger(testLogger)}, opts...)
-	go func() { done <- New(st, opts...).Serve(ctx, conn) }()
+	opts = append([]Option{WithLogger(testLogger), WithRateLimit(0, 0), WithGlobalRateLimit(0)}, opts...)
+	srv := New(st, opts...)
+	go func() { done <- srv.Serve(ctx, conn) }()
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -47,7 +56,7 @@ func start(t *testing.T, st store.Store, opts ...Option) string {
 			t.Error("Serve did not return within a second")
 		}
 	})
-	return conn.LocalAddr().String()
+	return srv, conn.LocalAddr().String()
 }
 
 func dial(t *testing.T, addr string) *client.Client {
@@ -655,6 +664,8 @@ func TestOptions(t *testing.T) {
 func FuzzHandle(f *testing.F) {
 	f.Add(valve.ListRequest{Region: valve.RegionAll, Seed: valve.Endpoint{IP: [4]byte{1, 2, 3, 4}, Port: 5}, Filter: `\gamedir\cstrike`}.Marshal())
 	f.Add(valve.MarshalChallengeRequest())
+	f.Add(valve.ChallengeRequest{HasEcho: true, Echo: 0xDEADBEEF}.Marshal())
+	f.Add(valve.ListRequest{Region: valve.RegionAll, Filter: `\collapse_addr_hash\1`}.Marshal())
 	f.Add(registrationPacket(42))
 	f.Add(valve.MarshalQuit())
 	f.Add([]byte{})
