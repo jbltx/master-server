@@ -6,11 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -20,6 +24,7 @@ import (
 	"github.com/jbltx/master-server/client"
 	"github.com/jbltx/master-server/config"
 	"github.com/jbltx/master-server/server"
+	"github.com/jbltx/master-server/status"
 	"github.com/jbltx/master-server/store"
 )
 
@@ -138,7 +143,54 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 			logger.Error("closing the store", slog.Any("err", err))
 		}
 	}()
-	return server.New(st, server.WithLogger(logger)).ListenAndServe(ctx, fmt.Sprintf(":%d", cfg.Port))
+	srv := server.New(st,
+		server.WithLogger(logger),
+		server.WithRateLimit(cfg.RateLimit.PerSecond, cfg.RateLimit.Burst),
+		server.WithGlobalRateLimit(cfg.RateLimit.Global),
+		server.WithPageSize(cfg.PageSize),
+	)
+	udpAddr := net.JoinHostPort(cfg.Host, strconv.Itoa(int(cfg.Port)))
+	if cfg.Dashboard.Port == 0 {
+		return srv.ListenAndServe(ctx, udpAddr)
+	}
+	if a, err := netip.ParseAddr(cfg.Dashboard.Host); err == nil && !a.IsLoopback() {
+		logger.Warn("the status page has no authentication and is reachable from other machines",
+			slog.String("host", cfg.Dashboard.Host))
+	}
+	page := status.New(status.Config{Version: version(), Store: st, Stats: srv.Stats, Logger: logger})
+	statusAddr := net.JoinHostPort(cfg.Dashboard.Host, strconv.Itoa(int(cfg.Dashboard.Port)))
+	return runBoth(ctx,
+		func(ctx context.Context) error { return srv.ListenAndServe(ctx, udpAddr) },
+		func(ctx context.Context) error {
+			if err := page.ListenAndServe(ctx, statusAddr); err != nil {
+				return fmt.Errorf("status page: %w", err)
+			}
+			return nil
+		},
+	)
+}
+
+// runBoth runs a and b until ctx is done. When one returns an error, the
+// other is cancelled. It returns after both have returned, with the first
+// error, or nil.
+func runBoth(ctx context.Context, a, b func(context.Context) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		wg       sync.WaitGroup
+		once     sync.Once
+		firstErr error
+	)
+	for _, f := range []func(context.Context) error{a, b} {
+		wg.Go(func() {
+			if err := f(ctx); err != nil {
+				once.Do(func() { firstErr = err })
+				cancel()
+			}
+		})
+	}
+	wg.Wait()
+	return firstErr
 }
 
 func addConfigFileFlag(cmd *cobra.Command, flags *configFlags) {

@@ -3,8 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,6 +51,39 @@ func freeUDPPort(t *testing.T) int {
 	return c.LocalAddr().(*net.UDPAddr).Port
 }
 
+// freeTCPPort returns a TCP port on 127.0.0.1 that was free a moment ago.
+func freeTCPPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+// writeConfig writes content to a fresh config file and returns its path.
+func writeConfig(t *testing.T, content string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// serverEnv is the environment for a server process: HOME set to home and
+// every MASTERSERVER_ variable of the test process disabled.
+func serverEnv(home string) []string {
+	env := append(os.Environ(), "HOME="+home)
+	for i, kv := range env {
+		if strings.HasPrefix(kv, "MASTERSERVER_") {
+			env[i] = "IGNORED_" + kv
+		}
+	}
+	return env
+}
+
 // startedServer is a running master-server process.
 type startedServer struct {
 	cmd    *exec.Cmd
@@ -59,12 +96,7 @@ type startedServer struct {
 func startServer(t *testing.T, bin, home string, port int, args ...string) *startedServer {
 	t.Helper()
 	cmd := exec.Command(bin, args...)
-	cmd.Env = append(os.Environ(), "HOME="+home)
-	for i, kv := range cmd.Env {
-		if strings.HasPrefix(kv, "MASTERSERVER_") {
-			cmd.Env[i] = "IGNORED_" + kv
-		}
-	}
+	cmd.Env = serverEnv(home)
 	s := &startedServer{cmd: cmd, stderr: new(bytes.Buffer), done: make(chan error, 1)}
 	cmd.Stderr = s.stderr
 	if err := cmd.Start(); err != nil {
@@ -132,7 +164,7 @@ func TestE2E(t *testing.T) {
 		home := t.TempDir()
 		port := freeUDPPort(t)
 		cfgFile := filepath.Join(t.TempDir(), "config.yaml")
-		cfg := "port: 1\ndomain: localhost\nheartbeatexpiration: 600\nchallengeexpiration: 30\ndatabase:\n  driver: memory\n"
+		cfg := "port: 1\nhost: 127.0.0.1\nheartbeatexpiration: 600\nchallengeexpiration: 30\ndatabase:\n  driver: memory\n"
 		if err := os.WriteFile(cfgFile, []byte(cfg), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -222,6 +254,111 @@ func TestE2E(t *testing.T) {
 			if got := fi.Mode().Perm(); got != want {
 				t.Fatalf("%s mode = %v, want %v", path, got, want)
 			}
+		}
+	})
+
+	t.Run("StatusPage", func(t *testing.T) {
+		home := t.TempDir()
+		port := freeUDPPort(t)
+		httpPort := freeTCPPort(t)
+		cfgFile := writeConfig(t, fmt.Sprintf("port: %d\nhost: 127.0.0.1\ndashboard:\n  port: %d\n", port, httpPort))
+		srv := startServer(t, bin, home, port, "-c", cfgFile)
+		addr := "127.0.0.1:" + strconv.Itoa(port)
+
+		c, err := client.Dial(addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		info := valve.ServerInfo{Protocol: 48, Max: 16, GameDir: "cstrike", Map: "de_dust2", Type: "d", OS: valve.Linux, Region: valve.RegionAll, Version: "1.0", Product: "cstrike"}
+		if err := c.Register(context.Background(), info); err != nil {
+			t.Fatalf("register: %v", err)
+		}
+		endpoint := c.LocalAddr().String()
+
+		base := "http://127.0.0.1:" + strconv.Itoa(httpPort)
+		hc := &http.Client{Timeout: 2 * time.Second}
+		get := func(path string) (int, string, string, error) {
+			resp, err := hc.Get(base + path)
+			if err != nil {
+				return 0, "", "", err
+			}
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			return resp.StatusCode, resp.Header.Get("Content-Type"), string(body), err
+		}
+
+		// Poll until the page is up and lists the registered server.
+		var lastErr error
+		found := false
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			code, ctype, body, err := get("/api/status")
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			if code != http.StatusOK || !strings.HasPrefix(ctype, "application/json") {
+				t.Fatalf("GET /api/status = %d %q:\n%s", code, ctype, body)
+			}
+			var st struct {
+				Servers struct {
+					List []struct {
+						Endpoint string `json:"endpoint"`
+					} `json:"list"`
+				} `json:"servers"`
+			}
+			if err := json.Unmarshal([]byte(body), &st); err != nil {
+				t.Fatalf("decode /api/status: %v\n%s", err, body)
+			}
+			for _, s := range st.Servers.List {
+				if s.Endpoint == endpoint {
+					found = true
+				}
+			}
+			if found {
+				break
+			}
+			lastErr = fmt.Errorf("%s not listed in %s", endpoint, body)
+		}
+		if !found {
+			t.Fatalf("status page never listed the server: %v", lastErr)
+		}
+
+		code, ctype, body, err := get("/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code != http.StatusOK || !strings.HasPrefix(ctype, "text/html") || !strings.Contains(strings.ToLower(body), "<html") {
+			t.Fatalf("GET / = %d %q:\n%s", code, ctype, body)
+		}
+		srv.stop(t)
+	})
+
+	t.Run("StatusPortTaken", func(t *testing.T) {
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		httpPort := ln.Addr().(*net.TCPAddr).Port
+		port := freeUDPPort(t)
+		cfgFile := writeConfig(t, fmt.Sprintf("port: %d\nhost: 127.0.0.1\ndashboard:\n  port: %d\n", port, httpPort))
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin, "-c", cfgFile)
+		cmd.Env = serverEnv(t.TempDir())
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		err = cmd.Run()
+		if ctx.Err() != nil {
+			t.Fatalf("server did not exit with its status port taken:\n%s", stderr.String())
+		}
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() == 0 {
+			t.Fatalf("exit = %v, want a non-zero status\n%s", err, stderr.String())
+		}
+		if out := stderr.String(); !strings.Contains(out, "status page") || !strings.Contains(out, "address already in use") {
+			t.Fatalf("stderr does not say why:\n%s", out)
 		}
 	})
 }

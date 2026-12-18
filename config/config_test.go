@@ -32,7 +32,25 @@ func TestValidate(t *testing.T) {
 	}{
 		{"default", func(*Config) {}, ""},
 		{"port 0", func(c *Config) { c.Port = 0 }, "port"},
-		{"empty domain", func(c *Config) { c.Domain = "" }, "domain"},
+		{"empty host", func(c *Config) { c.Host = "" }, "host"},
+		{"hostname host", func(c *Config) { c.Host = "localhost" }, "host"},
+		{"ipv6 host", func(c *Config) { c.Host = "::1" }, "IPv4"},
+		{"mapped ipv6 host", func(c *Config) { c.Host = "::ffff:127.0.0.1" }, "IPv4"},
+		{"host with port", func(c *Config) { c.Host = "127.0.0.1:27010" }, "host"},
+		{"loopback host", func(c *Config) { c.Host = "127.0.0.1" }, ""},
+		{"pagesize 0", func(c *Config) { c.PageSize = 0 }, "pagesize"},
+		{"pagesize 232", func(c *Config) { c.PageSize = 232 }, "pagesize"},
+		{"pagesize 1", func(c *Config) { c.PageSize = 1 }, ""},
+		{"pagesize 231", func(c *Config) { c.PageSize = 231 }, ""},
+		{"negative rate", func(c *Config) { c.RateLimit.PerSecond = -1 }, "ratelimit.persecond"},
+		{"negative burst", func(c *Config) { c.RateLimit.Burst = -1 }, "ratelimit.burst"},
+		{"negative global", func(c *Config) { c.RateLimit.Global = -0.5 }, "ratelimit.global"},
+		{"limits off", func(c *Config) { c.RateLimit = RateLimitConfig{} }, ""},
+		{"dashboard off ignores host", func(c *Config) { c.Dashboard = DashboardConfig{Port: 0, Host: "nope"} }, ""},
+		{"dashboard bad host", func(c *Config) { c.Dashboard = DashboardConfig{Port: 3000, Host: "localhost"} }, "dashboard.host"},
+		{"dashboard empty host", func(c *Config) { c.Dashboard = DashboardConfig{Port: 3000} }, "dashboard.host"},
+		{"dashboard ipv6", func(c *Config) { c.Dashboard = DashboardConfig{Port: 3000, Host: "::1"} }, ""},
+		{"dashboard same port as udp", func(c *Config) { c.Dashboard = DashboardConfig{Port: c.Port, Host: "0.0.0.0"} }, ""},
 		{"zero heartbeat", func(c *Config) { c.HeartbeatExpiration = 0 }, "heartbeat"},
 		{"negative challenge", func(c *Config) { c.ChallengeExpiration = -1 }, "challenge"},
 		{"unknown driver", func(c *Config) { c.Database.Driver = "redis" }, "unknown database driver"},
@@ -57,5 +75,18 @@ func TestValidate(t *testing.T) {
 				t.Fatalf("Validate() = %v, want error containing %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestDefaults(t *testing.T) {
+	cfg := NewDefaultConfig()
+	want := Config{
+		Port: 27010, Host: "0.0.0.0", HeartbeatExpiration: 600, ChallengeExpiration: 30, PageSize: 231,
+		RateLimit: RateLimitConfig{PerSecond: 10, Burst: 60, Global: 5000},
+		Dashboard: DashboardConfig{Port: 0, Host: "127.0.0.1"},
+		Database:  DatabaseConfig{Driver: DriverMemory},
+	}
+	if cfg != want {
+		t.Fatalf("NewDefaultConfig() = %+v, want %+v", cfg, want)
 	}
 }

@@ -16,7 +16,8 @@ import (
 // setupAnswers are the values the interactive setup collects.
 type setupAnswers struct {
 	Port         string
-	Domain       string
+	Host         string
+	StatusPort   string `survey:"status_port"`
 	Driver       string
 	DatabaseURL  string `survey:"database_url"`
 	DatabaseName string `survey:"database_name"`
@@ -27,7 +28,8 @@ func setupDefaults(cfg config.Config) setupAnswers {
 	def := config.NewDefaultConfig()
 	a := setupAnswers{
 		Port:         strconv.Itoa(int(cfg.Port)),
-		Domain:       cfg.Domain,
+		Host:         cfg.Host,
+		StatusPort:   strconv.Itoa(int(cfg.Dashboard.Port)),
 		Driver:       cfg.Database.EffectiveDriver(),
 		DatabaseURL:  cfg.Database.URL,
 		DatabaseName: cfg.Database.Name,
@@ -35,8 +37,8 @@ func setupDefaults(cfg config.Config) setupAnswers {
 	if cfg.Port == 0 {
 		a.Port = strconv.Itoa(int(def.Port))
 	}
-	if a.Domain == "" {
-		a.Domain = def.Domain
+	if a.Host == "" {
+		a.Host = def.Host
 	}
 	if a.Driver != config.DriverMemory && a.Driver != config.DriverMongo {
 		a.Driver = config.DriverMemory
@@ -54,6 +56,25 @@ func validatePort(val any) error {
 	return nil
 }
 
+// validateHost accepts an IPv4 address literal.
+func validateHost(val any) error {
+	s, _ := val.(string)
+	if err := config.ValidateIPv4(strings.TrimSpace(s)); err != nil {
+		return fmt.Errorf("the listen address %w", err)
+	}
+	return nil
+}
+
+// validateStatusPort accepts a decimal integer between 0 and 65535.
+func validateStatusPort(val any) error {
+	s, _ := val.(string)
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || n < 0 || n > 65535 {
+		return errors.New("the status page port must be an integer between 0 and 65535")
+	}
+	return nil
+}
+
 // applySetup returns cfg with the answers applied and non-positive
 // expirations replaced by the defaults.
 func applySetup(cfg config.Config, a setupAnswers) (config.Config, error) {
@@ -62,7 +83,18 @@ func applySetup(cfg config.Config, a setupAnswers) (config.Config, error) {
 	}
 	port, _ := strconv.Atoi(strings.TrimSpace(a.Port))
 	cfg.Port = uint16(port)
-	cfg.Domain = strings.TrimSpace(a.Domain)
+	if err := validateHost(a.Host); err != nil {
+		return cfg, err
+	}
+	cfg.Host = strings.TrimSpace(a.Host)
+	if err := validateStatusPort(a.StatusPort); err != nil {
+		return cfg, err
+	}
+	statusPort, _ := strconv.Atoi(strings.TrimSpace(a.StatusPort))
+	cfg.Dashboard.Port = uint16(statusPort)
+	if cfg.Dashboard.Port != 0 && strings.TrimSpace(cfg.Dashboard.Host) == "" {
+		cfg.Dashboard.Host = config.NewDefaultConfig().Dashboard.Host
+	}
 	cfg.Database.Driver = a.Driver
 	if a.Driver == config.DriverMongo {
 		cfg.Database.URL = strings.TrimSpace(a.DatabaseURL)
@@ -100,12 +132,21 @@ func askSetup(cfg config.Config, out io.Writer) (config.Config, error) {
 			Validate: validatePort,
 		},
 		{
-			Name: "domain",
+			Name: "host",
 			Prompt: &survey.Input{
-				Message: "Domain name of the server",
-				Default: a.Domain,
+				Message: "Listen address",
+				Default: a.Host,
+				Help:    "IPv4 address to listen on; 0.0.0.0 means every interface",
 			},
-			Validate: survey.Required,
+			Validate: validateHost,
+		},
+		{
+			Name: "status_port",
+			Prompt: &survey.Input{
+				Message: "Status page port (0 to turn it off)",
+				Default: a.StatusPort,
+			},
+			Validate: validateStatusPort,
 		},
 		{
 			Name: "driver",

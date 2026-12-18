@@ -1,12 +1,19 @@
 package cmd
 
 import (
+	"bytes"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/jbltx/master-server/config"
+	"github.com/jbltx/master-server/server"
 )
 
 func testOptions(t *testing.T) loadOptions {
@@ -75,12 +82,12 @@ func TestLoadConfigMissingFileFlag(t *testing.T) {
 
 func TestLoadConfigFileFlag(t *testing.T) {
 	opts := testOptions(t)
-	opts.File = writeFile(t, "port: 4000\ndomain: example.org\nheartbeatexpiration: 60\nchallengeexpiration: 5\n")
+	opts.File = writeFile(t, "port: 4000\nhost: 127.0.0.1\nheartbeatexpiration: 60\nchallengeexpiration: 5\n")
 	cfg, err := loadConfig(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Port != 4000 || cfg.Domain != "example.org" || cfg.HeartbeatExpiration != 60 || cfg.ChallengeExpiration != 5 {
+	if cfg.Port != 4000 || cfg.Host != "127.0.0.1" || cfg.HeartbeatExpiration != 60 || cfg.ChallengeExpiration != 5 {
 		t.Fatalf("got %+v", cfg)
 	}
 	if cfg.Database.EffectiveDriver() != config.DriverMemory {
@@ -122,14 +129,14 @@ func TestLoadConfigLegacyMongo(t *testing.T) {
 
 func TestLoadConfigEnvOverridesFile(t *testing.T) {
 	opts := testOptions(t)
-	opts.File = writeFile(t, "port: 4000\ndomain: file.org\n")
-	t.Setenv("MASTERSERVER_DOMAIN", "env.org")
+	opts.File = writeFile(t, "port: 4000\nhost: 10.0.0.1\n")
+	t.Setenv("MASTERSERVER_HOST", "10.0.0.2")
 	t.Setenv("MASTERSERVER_PORT", "5000")
 	cfg, err := loadConfig(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Domain != "env.org" || cfg.Port != 5000 {
+	if cfg.Host != "10.0.0.2" || cfg.Port != 5000 {
 		t.Fatalf("got %+v", cfg)
 	}
 }
@@ -184,4 +191,185 @@ func TestWriteConfigFileFixesMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertMode(t, p, 0o600)
+}
+
+func TestLoadConfigOldDomainKeyIgnored(t *testing.T) {
+	opts := testOptions(t)
+	var warn bytes.Buffer
+	opts.Warn = &warn
+	opts.File = writeFile(t, "port: 27010\ndomain: 192.0.2.7\nheartbeatexpiration: 600\nchallengeexpiration: 30\n")
+	cfg, err := loadConfig(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Host != "0.0.0.0" {
+		t.Fatalf("host = %q, want the default, not the old domain", cfg.Host)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(warn.String()), "\n")
+	if len(lines) != 1 || !strings.Contains(lines[0], "domain") || !strings.Contains(lines[0], "host") {
+		t.Fatalf("warnings = %q, want one line about domain and host", warn.String())
+	}
+}
+
+func TestLoadConfigNoDomainNoWarning(t *testing.T) {
+	opts := testOptions(t)
+	var warn bytes.Buffer
+	opts.Warn = &warn
+	opts.File = writeFile(t, "port: 27010\n")
+	if _, err := loadConfig(opts); err != nil {
+		t.Fatal(err)
+	}
+	if warn.Len() != 0 {
+		t.Fatalf("unexpected warning %q", warn.String())
+	}
+}
+
+// A file written before the host, pagesize, ratelimit and dashboard.host
+// keys existed gets their defaults, and its dashboard.port 3000 turns the
+// status page on at 127.0.0.1.
+func TestLoadConfigOldFileGetsNewDefaults(t *testing.T) {
+	opts := testOptions(t)
+	opts.File = writeFile(t, "port: 27010\ndomain: localhost\nheartbeatexpiration: 600\nchallengeexpiration: 30\ndashboard:\n  port: 3000\ndatabase:\n  driver: memory\n  url: \"\"\n  name: \"\"\n")
+	cfg, err := loadConfig(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := config.NewDefaultConfig()
+	want.Dashboard.Port = 3000
+	if cfg != want {
+		t.Fatalf("got %+v, want %+v", cfg, want)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoadConfigNewKeysFromFile(t *testing.T) {
+	opts := testOptions(t)
+	opts.File = writeFile(t, "pagesize: 50\nratelimit:\n  persecond: 2.5\n  burst: 7\n  global: 0\ndashboard:\n  port: 8080\n  host: \"::1\"\n")
+	cfg, err := loadConfig(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.PageSize != 50 || cfg.RateLimit != (config.RateLimitConfig{PerSecond: 2.5, Burst: 7, Global: 0}) || cfg.Dashboard != (config.DashboardConfig{Port: 8080, Host: "::1"}) {
+		t.Fatalf("got %+v", cfg)
+	}
+}
+
+func TestLoadConfigEnvNewKeys(t *testing.T) {
+	opts := testOptions(t)
+	opts.File = writeFile(t, "pagesize: 50\nratelimit:\n  persecond: 3\n  burst: 4\n  global: 100\n")
+	t.Setenv("MASTERSERVER_HOST", "127.0.0.1")
+	t.Setenv("MASTERSERVER_PAGESIZE", "12")
+	t.Setenv("MASTERSERVER_RATELIMIT_PERSECOND", "0")
+	t.Setenv("MASTERSERVER_RATELIMIT_BURST", "0")
+	t.Setenv("MASTERSERVER_RATELIMIT_GLOBAL", "0")
+	t.Setenv("MASTERSERVER_DASHBOARD_PORT", "9000")
+	t.Setenv("MASTERSERVER_DASHBOARD_HOST", "0.0.0.0")
+	cfg, err := loadConfig(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Host != "127.0.0.1" || cfg.PageSize != 12 || cfg.RateLimit != (config.RateLimitConfig{}) || cfg.Dashboard != (config.DashboardConfig{Port: 9000, Host: "0.0.0.0"}) {
+		t.Fatalf("got %+v", cfg)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoadConfigEnvNewKeysWithoutFile(t *testing.T) {
+	opts := testOptions(t)
+	t.Setenv("MASTERSERVER_RATELIMIT_GLOBAL", "0")
+	t.Setenv("MASTERSERVER_PAGESIZE", "1")
+	cfg, err := loadConfig(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RateLimit.Global != 0 || cfg.PageSize != 1 || cfg.RateLimit.PerSecond != server.DefaultRateLimit {
+		t.Fatalf("got %+v", cfg)
+	}
+}
+
+func TestDefaultConfigFileContents(t *testing.T) {
+	opts := testOptions(t)
+	if _, err := loadConfig(opts); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(opts.HomeDir, ".master-server", "config.yaml")
+	assertMode(t, p, 0o600)
+	data, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("default config.yaml:\n%s", data)
+	var m map[string]any
+	if err := yaml.Unmarshal(data, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"port", "host", "heartbeatexpiration", "challengeexpiration", "pagesize", "ratelimit", "dashboard", "database"} {
+		if _, ok := m[k]; !ok {
+			t.Errorf("key %q missing from the written file", k)
+		}
+	}
+	if _, ok := m["domain"]; ok {
+		t.Error("the written file still has domain")
+	}
+	sub := func(k string) map[string]any {
+		v, _ := m[k].(map[string]any)
+		return v
+	}
+	for _, k := range []string{"persecond", "burst", "global"} {
+		if _, ok := sub("ratelimit")[k]; !ok {
+			t.Errorf("key ratelimit.%s missing", k)
+		}
+	}
+	for _, k := range []string{"port", "host"} {
+		if _, ok := sub("dashboard")[k]; !ok {
+			t.Errorf("key dashboard.%s missing", k)
+		}
+	}
+}
+
+// config.NewDefaultConfig takes its limits from the server constants; this
+// fails if either side drifts.
+func TestDefaultsMatchServer(t *testing.T) {
+	def := config.NewDefaultConfig()
+	if def.PageSize != server.DefaultPageSize || def.RateLimit.PerSecond != server.DefaultRateLimit ||
+		def.RateLimit.Burst != server.DefaultRateBurst || def.RateLimit.Global != server.DefaultGlobalRateLimit {
+		t.Fatalf("defaults %+v differ from the server constants", def)
+	}
+}
+
+func TestRunBothCancelsTheOther(t *testing.T) {
+	boom := errors.New("boom")
+	otherDone := make(chan struct{})
+	err := runBoth(context.Background(),
+		func(ctx context.Context) error {
+			<-ctx.Done()
+			close(otherDone)
+			return nil
+		},
+		func(context.Context) error { return boom },
+	)
+	if !errors.Is(err, boom) {
+		t.Fatalf("runBoth = %v, want boom", err)
+	}
+	select {
+	case <-otherDone:
+	default:
+		t.Fatal("runBoth returned before the other function did")
+	}
+}
+
+func TestRunBothStopsWithContext(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	wait := func(ctx context.Context) error { <-ctx.Done(); return nil }
+	if err := runBoth(ctx, wait, wait); err != nil {
+		t.Fatalf("runBoth = %v, want nil", err)
+	}
 }
