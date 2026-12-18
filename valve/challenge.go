@@ -9,10 +9,49 @@ import (
 	"strings"
 )
 
-// MarshalChallengeRequest returns the challenge request a game server sends: the byte 0x71.
+// MarshalChallengeRequest returns the plain challenge request: the single
+// byte 0x71 ('q'). Masters written for Valve's servers (anzz1/hlmaster,
+// wtrsltnk/hlmaster) dispatch on this first byte alone.
 func MarshalChallengeRequest() []byte { return []byte{RequestJoinHeader} }
 
-// MarshalChallengeResponse encodes the challenge reply carrying challenge.
+// ChallengeRequest is a decoded challenge request. Xash3D FWGS servers send
+// 'q' 0xFF followed by a little-endian number of their own, which the master
+// must echo back after its challenge; older Xash engines send 'q' 0xFF alone.
+// A bare 'q' is the plain request, the form that masters written for Valve's
+// servers (anzz1/hlmaster, wtrsltnk/hlmaster) dispatch on.
+type ChallengeRequest struct {
+	// HasEcho reports whether the request carried a number to echo.
+	HasEcho bool
+	// Echo is the number to send back in the challenge reply.
+	Echo uint32
+}
+
+// ParseChallengeRequest decodes a challenge request. The first byte must be
+// 'q'. A packet of at least 6 bytes whose second byte is 0xFF carries an echo
+// number in bytes 2 to 5, little-endian; any other packet starting with 'q'
+// is a plain request.
+func ParseChallengeRequest(packet []byte) (ChallengeRequest, error) {
+	if len(packet) == 0 || packet[0] != RequestJoinHeader {
+		return ChallengeRequest{}, errors.New("valve: invalid challenge request header")
+	}
+	if len(packet) >= 6 && packet[1] == 0xFF {
+		return ChallengeRequest{HasEcho: true, Echo: challengeByteOrder.Uint32(packet[2:6])}, nil
+	}
+	return ChallengeRequest{}, nil
+}
+
+// Marshal encodes r: the bare 'q' without an echo number, or 'q' 0xFF and the
+// little-endian echo number with one.
+func (r ChallengeRequest) Marshal() []byte {
+	if !r.HasEcho {
+		return MarshalChallengeRequest()
+	}
+	b := []byte{RequestJoinHeader, 0xFF, 0, 0, 0, 0}
+	challengeByteOrder.PutUint32(b[2:], r.Echo)
+	return b
+}
+
+// MarshalChallengeResponse encodes the 10-byte challenge reply carrying challenge.
 func MarshalChallengeResponse(challenge int32) []byte {
 	b := make([]byte, len(challengeResponseHeader)+4)
 	copy(b, challengeResponseHeader)
@@ -20,16 +59,39 @@ func MarshalChallengeResponse(challenge int32) []byte {
 	return b
 }
 
-// ParseChallengeResponse decodes a challenge reply and returns its challenge number.
+// MarshalChallengeResponseEcho encodes the 14-byte challenge reply that
+// Xash3D FWGS servers expect: the master's challenge followed by the number
+// the server sent in its request, both little-endian.
+func MarshalChallengeResponseEcho(challenge int32, echo uint32) []byte {
+	b := make([]byte, len(challengeResponseHeader)+8)
+	copy(b, challengeResponseHeader)
+	challengeByteOrder.PutUint32(b[len(challengeResponseHeader):], uint32(challenge))
+	challengeByteOrder.PutUint32(b[len(challengeResponseHeader)+4:], echo)
+	return b
+}
+
+// ParseChallengeResponse decodes a challenge reply of either form and returns
+// its challenge number.
 func ParseChallengeResponse(packet []byte) (int32, error) {
+	c, _, _, err := ParseChallengeResponseEcho(packet)
+	return c, err
+}
+
+// ParseChallengeResponseEcho decodes a challenge reply. The body is 4 bytes
+// (challenge only) or 8 bytes (challenge then echo number); hasEcho reports
+// which.
+func ParseChallengeResponseEcho(packet []byte) (challenge int32, echo uint32, hasEcho bool, err error) {
 	if !bytes.HasPrefix(packet, challengeResponseHeader) {
-		return 0, errors.New("valve: invalid challenge response header")
+		return 0, 0, false, errors.New("valve: invalid challenge response header")
 	}
 	body := packet[len(challengeResponseHeader):]
-	if len(body) != 4 {
-		return 0, fmt.Errorf("valve: challenge response body is %d bytes, want 4", len(body))
+	switch len(body) {
+	case 4:
+		return int32(challengeByteOrder.Uint32(body)), 0, false, nil
+	case 8:
+		return int32(challengeByteOrder.Uint32(body)), challengeByteOrder.Uint32(body[4:]), true, nil
 	}
-	return int32(challengeByteOrder.Uint32(body)), nil
+	return 0, 0, false, fmt.Errorf("valve: challenge response body is %d bytes, want 4 or 8", len(body))
 }
 
 // ServerInfo is the content of a registration packet sent by a game server.
@@ -49,6 +111,20 @@ type ServerInfo struct {
 	Secure    bool
 	Version   string
 	Product   string
+	// AppID is the Steam application id (key appid). None of the cited
+	// open-source projects sends it; it is accepted so that the appid and napp filters can work for
+	// servers that do.
+	AppID int32
+	// Tags is the raw comma-separated tag list (key gametype) that the
+	// gametype filter matches against. It is accepted when a server sends it.
+	Tags string
+	// GameData is a raw comma-separated tag list (key gamedata). None of the
+	// cited open-source projects sends it; it is accepted so that the gamedata and gamedataor
+	// filters can work for servers that do.
+	GameData string
+	// Name is the server name (key name). None of the cited open-source
+	// projects sends it; it is accepted so that the name_match filter can work for servers that do.
+	Name string
 }
 
 var registrationPrefix = []byte{RequestChallengeHeader, 0x0A}
@@ -144,6 +220,14 @@ func ParseRegistration(packet []byte) (ServerInfo, error) {
 			info.Version = v
 		case "product":
 			info.Product = v
+		case "appid":
+			setInt(&info.AppID, k, v)
+		case "gametype":
+			info.Tags = v
+		case "gamedata":
+			info.GameData = v
+		case "name":
+			info.Name = v
 		}
 	})
 	if err != nil {
@@ -162,8 +246,9 @@ func boolString(b bool) string {
 	return "0"
 }
 
-// MarshalRegistration encodes s as a registration datagram with every key.
-// String values must not contain backslashes.
+// MarshalRegistration encodes s as a registration datagram with every
+// standard key, followed by appid, gametype, gamedata and name when they are
+// non-zero. String values must not contain backslashes.
 func (s ServerInfo) MarshalRegistration() []byte {
 	var b strings.Builder
 	b.Write(registrationPrefix)
@@ -184,6 +269,18 @@ func (s ServerInfo) MarshalRegistration() []byte {
 	kv("secure", boolString(s.Secure))
 	kv("version", s.Version)
 	kv("product", s.Product)
+	if s.AppID != 0 {
+		kv("appid", itoa(s.AppID))
+	}
+	if s.Tags != "" {
+		kv("gametype", s.Tags)
+	}
+	if s.GameData != "" {
+		kv("gamedata", s.GameData)
+	}
+	if s.Name != "" {
+		kv("name", s.Name)
+	}
 	b.WriteByte(0x0A)
 	return []byte(b.String())
 }

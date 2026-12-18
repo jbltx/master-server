@@ -258,7 +258,7 @@ func (s *Server) handleList(ctx context.Context, from valve.Endpoint, packet []b
 		return nil
 	}
 	filter := valve.ParseFilter(req.Filter)
-	match := func(srv store.Server) bool { return filter.Match(req.Region, srv.Info) }
+	match := func(srv store.Server) bool { return filter.Match(req.Region, srv.Endpoint, srv.Info) }
 	servers, err := s.st.ListServers(ctx, req.Seed, s.pageSize+1, match)
 	if err != nil {
 		s.log.Error("list servers", slog.String("from", from.String()), slog.Any("err", err))

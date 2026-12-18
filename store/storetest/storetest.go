@@ -131,6 +131,7 @@ func testInfo(t *testing.T, s store.Store) {
 		GameDir: "cstrike", Map: "de_dust2", Password: true, OS: valve.Linux,
 		Lan: true, Region: valve.RegionEurope, Type: "d", Secure: true,
 		Version: "1.1.2.7", Product: "cstrike",
+		AppID: 10, Tags: "alltalk,increased_maxplayers", GameData: "a,b", Name: "Test server",
 	}
 	_, err := s.UpsertServer(ctx, ep, want)
 	must(t, err)

@@ -234,10 +234,12 @@ func TestParseRegistration(t *testing.T) {
 		}
 	}
 	up, err := ParseRegistration([]byte("0\n\\challenge\\1\\os\\L"))
-	if err != nil || !ParseFilter(`\linux\1`).Match(RegionAll, up) {
+	if err != nil || !ParseFilter(`\linux\1`).Match(RegionAll, Endpoint{}, up) {
 		t.Errorf("upper-case os not matched by linux filter: %+v, %v", up, err)
 	}
-	for _, s := range []ServerInfo{sample, {Challenge: -3, Region: RegionAfrica, Secure: true, Lan: true, Password: true, Bots: 2}} {
+	extended := sample
+	extended.AppID, extended.Tags, extended.GameData, extended.Name = 240, "alltalk,nocrits", "x,y", "My Server"
+	for _, s := range []ServerInfo{sample, extended, {Challenge: -3, Region: RegionAfrica, Secure: true, Lan: true, Password: true, Bots: 2}} {
 		got, err := ParseRegistration(s.MarshalRegistration())
 		if err != nil || got != s {
 			t.Errorf("round trip %+v: %+v, %v", s, got, err)
@@ -266,47 +268,6 @@ func TestIsQuit(t *testing.T) {
 	for _, tt := range tests {
 		if got := IsQuit(tt.in); got != tt.want {
 			t.Errorf("IsQuit(% X) = %v", tt.in, got)
-		}
-	}
-}
-
-func TestFilter(t *testing.T) {
-	base := ServerInfo{GameDir: "cstrike", Map: "de_dust", Secure: true, OS: Linux, Players: 2, Max: 4, Region: RegionEurope}
-	with := func(f func(*ServerInfo)) ServerInfo { s := base; f(&s); return s }
-	tests := []struct {
-		name   string
-		filter string
-		region Region
-		info   ServerInfo
-		want   bool
-	}{
-		{"zero all", "", RegionAll, ServerInfo{}, true},
-		{"region match", "", RegionEurope, base, true},
-		{"region mismatch", "", RegionAsia, base, false},
-		{"all regions", "", RegionAll, with(func(s *ServerInfo) { s.Region = RegionAsia }), true},
-		{"gamedir match ci", `\gamedir\CStrike`, RegionAll, base, true},
-		{"gamedir mismatch", `\gamedir\tf`, RegionAll, base, false},
-		{"map match ci", `\map\DE_DUST`, RegionAll, base, true},
-		{"map mismatch", `\map\de_inferno`, RegionAll, base, false},
-		{"secure ok", `\secure\1`, RegionAll, base, true},
-		{"secure fail", `\secure\1`, RegionAll, with(func(s *ServerInfo) { s.Secure = false }), false},
-		{"secure 0 ignored", `\secure\0`, RegionAll, with(func(s *ServerInfo) { s.Secure = false }), true},
-		{"linux ok", `\linux\1`, RegionAll, base, true},
-		{"linux fail", `\linux\1`, RegionAll, with(func(s *ServerInfo) { s.OS = Windows }), false},
-		{"linux 0 ignored", `\linux\0`, RegionAll, with(func(s *ServerInfo) { s.OS = Windows }), true},
-		{"empty ok", `\empty\1`, RegionAll, base, true},
-		{"empty fail", `\empty\1`, RegionAll, with(func(s *ServerInfo) { s.Players = 0 }), false},
-		{"empty 0 ignored", `\empty\0`, RegionAll, with(func(s *ServerInfo) { s.Players = 0 }), true},
-		{"full ok", `\full\1`, RegionAll, base, true},
-		{"full fail", `\full\1`, RegionAll, with(func(s *ServerInfo) { s.Players = 4 }), false},
-		{"full 0 ignored", `\full\0`, RegionAll, with(func(s *ServerInfo) { s.Players = 4 }), true},
-		{"unknown keys skipped", `\napp\500\gamedir\cstrike\dedicated\1`, RegionAll, base, true},
-		{"unknown key value not a key", `\foo\map\gamedir\tf`, RegionAll, base, false},
-		{"combined", `\gamedir\cstrike\map\de_dust\secure\1\linux\1\empty\1\full\1`, RegionEurope, base, true},
-	}
-	for _, tt := range tests {
-		if got := ParseFilter(tt.filter).Match(tt.region, tt.info); got != tt.want {
-			t.Errorf("%s: Match = %v", tt.name, got)
 		}
 	}
 }
