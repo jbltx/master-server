@@ -67,6 +67,7 @@ func TestRateLimitFlood(t *testing.T) {
 	}
 	eventually(t, "every datagram counted", func() bool { return srv.Stats().Received == flood })
 	replies := drain(t, c, 200*time.Millisecond)
+	settledStats(t, srv, uint64(len(replies)))
 	if len(replies) != burst {
 		t.Fatalf("%d replies, want %d", len(replies), burst)
 	}
@@ -90,7 +91,7 @@ func TestGlobalRateLimitFlood(t *testing.T) {
 	}
 	eventually(t, "every datagram counted", func() bool { return srv.Stats().Received == 20 })
 	replies := drain(t, c, 200*time.Millisecond)
-	st := srv.Stats()
+	st := settledStats(t, srv, uint64(len(replies)))
 	// Refill during the test may let one or two more through.
 	if len(replies) < 3 || uint64(len(replies)) != st.Replies || st.GlobalLimited+st.Replies != 20 || st.RateLimited != 0 {
 		t.Fatalf("%d replies, stats %+v", len(replies), st)
@@ -257,7 +258,7 @@ func TestStatsCounters(t *testing.T) {
 		}, delta{Received: 1, Challenges: 1, Replies: 1}},
 		{"registration", func(t *testing.T, srv *Server, c *net.UDPConn, _ *failingStore) Stats {
 			ch := challengeOf(t, exchange(t, c, valve.MarshalChallengeRequest(), time.Second))
-			before := srv.Stats()
+			before := settledStats(t, srv, 1)
 			c.Write(registrationPacket(ch))
 			return before
 		}, delta{Received: 1, Registrations: 1}},
@@ -265,7 +266,7 @@ func TestStatsCounters(t *testing.T) {
 			ch := challengeOf(t, exchange(t, c, valve.MarshalChallengeRequest(), time.Second))
 			registerRaw(t, c, fs, ch)
 			ch = challengeOf(t, exchange(t, c, valve.MarshalChallengeRequest(), time.Second))
-			before := srv.Stats()
+			before := settledStats(t, srv, 2)
 			c.Write(registrationPacket(ch))
 			return before
 		}, delta{Received: 1, Refreshes: 1}},
@@ -277,7 +278,7 @@ func TestStatsCounters(t *testing.T) {
 		{"quit", func(t *testing.T, srv *Server, c *net.UDPConn, fs *failingStore) Stats {
 			ch := challengeOf(t, exchange(t, c, valve.MarshalChallengeRequest(), time.Second))
 			registerRaw(t, c, fs, ch)
-			before := srv.Stats()
+			before := settledStats(t, srv, 1)
 			c.Write(valve.MarshalQuit())
 			return before
 		}, delta{Received: 1, Quits: 1}},
@@ -317,7 +318,7 @@ func TestStatsCounters(t *testing.T) {
 		srv, addr := startServer(t, newMemStore(), WithRateLimit(0.001, 1))
 		c := rawConn(t, addr)
 		exchange(t, c, listReq, time.Second)
-		before := srv.Stats()
+		before := settledStats(t, srv, 1)
 		c.Write(listReq)
 		want := addStats(before, Stats{Received: 1, RateLimited: 1})
 		eventually(t, "stats", func() bool { return srv.Stats() == want })
@@ -326,7 +327,7 @@ func TestStatsCounters(t *testing.T) {
 		srv, addr := startServer(t, newMemStore(), WithGlobalRateLimit(0.001))
 		c := rawConn(t, addr)
 		exchange(t, c, listReq, time.Second)
-		before := srv.Stats()
+		before := settledStats(t, srv, 1)
 		c.Write(listReq)
 		want := addStats(before, Stats{Received: 1, GlobalLimited: 1})
 		eventually(t, "stats", func() bool { return srv.Stats() == want })
@@ -407,4 +408,17 @@ func addStats(a, b Stats) Stats {
 		Quits:         a.Quits + b.Quits,
 		Replies:       a.Replies + b.Replies,
 	}
+}
+
+// settledStats waits until srv has counted replies sent datagrams and returns
+// its stats. The server counts a reply after writing it, so a client can read
+// the reply before the counter moves.
+func settledStats(t *testing.T, srv *Server, replies uint64) Stats {
+	t.Helper()
+	var st Stats
+	eventually(t, "reply counters", func() bool {
+		st = srv.Stats()
+		return st.Replies >= replies
+	})
+	return st
 }
