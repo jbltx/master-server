@@ -1,227 +1,190 @@
+// Package cmd implements the master-server command line.
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"os/signal"
-	"path"
 	"path/filepath"
-	"strconv"
-	"strings"
+	"runtime/debug"
+	"slices"
 	"syscall"
 	"time"
 
-	"github.com/AlecAivazis/survey/v2/terminal"
-
-	"gopkg.in/yaml.v3"
-
-	"github.com/AlecAivazis/survey/v2"
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
+	"golang.org/x/term"
 
+	"github.com/jbltx/master-server/client"
 	"github.com/jbltx/master-server/config"
 	"github.com/jbltx/master-server/server"
 	"github.com/jbltx/master-server/store"
 )
 
-var (
-	port    uint16
-	cfgFile string
-	mainCfg config.Config
-)
-
-// RootCmd is the root command used to start the Master Server
-var RootCmd = &cobra.Command{
-	Short: "Master Server - v0.1.0",
-	Run:   runRootCmd,
+// Execute runs the master-server command line with os.Args.
+func Execute() error {
+	return NewRootCmd().Execute()
 }
 
-func init() {
-	cobra.OnInitialize(initConfig)
-	RootCmd.PersistentFlags().Uint16VarP(&port, "port", "p", 27010, "The port to bind to")
-	RootCmd.PersistentFlags().StringVarP(&cfgFile, "config-file", "c", "", "config file (default is $HOME/.master-server/config.yaml)")
+// version returns the module version from the build info, or "dev".
+func version() string {
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return "dev"
 }
 
-func loadConfigAndSave(cfg *config.Config, safe bool) {
-	cfgYAML, err := yaml.Marshal(cfg)
-	if err != nil {
-		panic(err)
-	}
-	err = viper.ReadConfig(bytes.NewBuffer(cfgYAML))
-	if err != nil {
-		log.Fatalf("Unable to create a default configuration : %v", err)
-	}
-	if safe {
-		err = viper.SafeWriteConfig()
-	} else {
-		err = viper.WriteConfig()
-	}
-	if err != nil {
-		log.Fatalf("Unable to save default configuration file : %v", err)
-	}
+// configFlags holds the flags shared by the root and setup commands.
+type configFlags struct {
+	file string
+	port uint16
 }
 
-func initConfig() {
-	dir, err := filepath.Abs(filepath.Dir(os.Args[0]))
-	if err != nil {
-		log.Fatal(err)
+func (f *configFlags) options(cmd *cobra.Command) loadOptions {
+	opts := loadOptions{File: f.file, Warn: cmd.ErrOrStderr()}
+	if pf := cmd.Flags().Lookup("port"); pf != nil && pf.Changed {
+		opts.Port, opts.PortSet = f.port, true
 	}
+	if home, err := os.UserHomeDir(); err == nil {
+		opts.HomeDir = home
+	}
+	if exe, err := os.Executable(); err == nil {
+		opts.ExeDir = filepath.Dir(exe)
+	}
+	return opts
+}
 
-	viper.SetConfigName("config")
-	viper.SetConfigType("yaml")
-
-	if cfgFile != "" {
-		_, err = os.Stat(cfgFile)
-		if err == nil {
-			viper.SetConfigFile(cfgFile)
-			configDir := path.Dir(cfgFile)
-			viper.AddConfigPath(configDir)
-		} else {
-			if os.IsNotExist(err) {
-				log.Fatalf("Unable to find a configuration file at %s. Aborting process.\n", cfgFile)
-			} else {
-				log.Fatalf("An error has occured during config file path info: %v", err)
+// NewRootCmd returns the master-server command with its subcommands.
+func NewRootCmd() *cobra.Command {
+	var (
+		flags   configFlags
+		verbose bool
+	)
+	root := &cobra.Command{
+		Use:           "master-server",
+		Short:         "Master server for Valve's legacy Master Server Query Protocol",
+		Version:       version(),
+		Args:          cobra.NoArgs,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			level := slog.LevelInfo
+			if verbose {
+				level = slog.LevelDebug
 			}
-		}
+			logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: level}))
+			return runRoot(cmd, flags.options(cmd), logger)
+		},
 	}
-
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		log.Printf("Unable to find home directory for configuration file path: %v", err)
-	} else {
-		homeCfgPath := path.Join(homeDir, ".master-server")
-		os.MkdirAll(homeCfgPath, os.ModeDir)
-		viper.AddConfigPath(homeCfgPath)
-	}
-	viper.AddConfigPath(dir)
-
-	viper.SetEnvPrefix("MASTERSERVER")
-	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
-	viper.AutomaticEnv()
-
-	viper.BindPFlag("port", RootCmd.PersistentFlags().Lookup("port"))
-
-	if err := viper.ReadInConfig(); err == nil {
-		log.Println("Using config file:", viper.ConfigFileUsed())
-	} else {
-		if _, ok := err.(viper.ConfigFileNotFoundError); ok {
-			defaultCfg := config.NewDefaultConfig()
-			loadConfigAndSave(&defaultCfg, true)
-		} else {
-			log.Fatal(err)
-		}
-	}
-	// ? (jbltx) Do we need to watch config file for changes ?
-
-	err = viper.Unmarshal(&mainCfg)
-	if err != nil {
-		log.Fatalf("unable to decode into struct, %v", err)
-	}
+	root.Flags().Uint16VarP(&flags.port, "port", "p", config.NewDefaultConfig().Port, "UDP port to listen on (overrides the config file)")
+	addConfigFileFlag(root, &flags)
+	root.Flags().BoolVarP(&verbose, "verbose", "v", false, "log at debug level")
+	root.AddCommand(newSetupCmd(&flags), newClientCmd())
+	return root
 }
 
-func runInteractiveSetup(cfg *config.Config) error {
-	fmt.Println("Begining interactive setup")
-	questions := []*survey.Question{
-		{
-			Name: "port",
-			Prompt: &survey.Input{
-				Message: "Choose a defaut port (can be overridden later by command-line arguments)",
-				Default: "27010",
-			},
-			Validate: func(val interface{}) error {
-				errRet := errors.New("The response should be an integer between 1 and 65535")
-				str, ok := val.(string)
-				if !ok {
-					return errRet
-				}
-				x, err := strconv.Atoi(str)
-				if err != nil || x <= 0 || x > 65535 {
-					return errRet
-				}
-				return nil
-			},
-		},
-		{
-			Name: "domain",
-			Prompt: &survey.Input{
-				Message: "Choose a domain name to bind with the server",
-				Default: "localhost",
-			},
-			Validate: survey.MinLength(3),
-		},
-		{
-			Name: "database_url",
-			Prompt: &survey.Input{
-				Message: "Enter the URL of the MongoDB database",
-				Help:    "The URL should follows this template : 'mongodb+srv://<user>:<password>@<hostname>[:<port>]/<database>'",
-			},
-			Validate: survey.Required,
-		},
-		{
-			Name: "database_name",
-			Prompt: &survey.Input{
-				Message: "Enter the name of the MongoDB database",
-			},
-			Validate: survey.Required,
-		},
-	}
-	answers := struct {
-		Port         uint16
-		Domain       string
-		DatabaseURL  string `survey:"database_url"`
-		DatabaseName string `survey:"database_name"`
-	}{}
-	err := survey.Ask(questions, &answers)
+func runRoot(cmd *cobra.Command, opts loadOptions, logger *slog.Logger) error {
+	cfg, err := loadConfig(opts)
 	if err != nil {
-		if err != terminal.InterruptErr {
-			fmt.Println("Setup cancelled.")
-			return nil
+		return err
+	}
+	if err := cfg.Validate(); err != nil {
+		out := cmd.ErrOrStderr()
+		fmt.Fprintf(out, "Invalid configuration: %v\n", err)
+		if !term.IsTerminal(int(os.Stdin.Fd())) {
+			return errors.New("invalid configuration; run master-server setup in a terminal or fix the config file")
+		}
+		path, err := configPathInUse(opts)
+		if err != nil {
+			return err
+		}
+		saved, err := runSetup(cfg, path, cmd.OutOrStdout())
+		if err != nil {
+			return err
+		}
+		if saved {
+			fmt.Fprintln(cmd.OutOrStdout(), "Start master-server again to use it.")
+		}
+		return nil
+	}
+	return serve(cmd.Context(), cfg, logger)
+}
+
+func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error {
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	driver := cfg.Database.EffectiveDriver()
+	st, err := store.Open(ctx, driver, store.Options{
+		HeartbeatExpiration: time.Duration(cfg.HeartbeatExpiration) * time.Second,
+		ChallengeExpiration: time.Duration(cfg.ChallengeExpiration) * time.Second,
+		URL:                 cfg.Database.URL,
+		Name:                cfg.Database.Name,
+	})
+	if err != nil {
+		if driver == config.DriverMongo && !slices.Contains(store.Drivers(), config.DriverMongo) {
+			return fmt.Errorf("%w; this binary was built with -tags nomongo, rebuild it without that tag to use MongoDB", err)
 		}
 		return err
 	}
-
-	cfg.Port = answers.Port
-	cfg.Domain = answers.Domain
-	cfg.Database.URL = answers.DatabaseURL
-	cfg.Database.Name = answers.DatabaseName
-
-	fmt.Println("End of interactive setup, please launch the application again.")
-
-	return nil
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := st.Close(closeCtx); err != nil {
+			logger.Error("closing the store", slog.Any("err", err))
+		}
+	}()
+	return server.New(st, server.WithLogger(logger)).ListenAndServe(ctx, fmt.Sprintf(":%d", cfg.Port))
 }
 
-func runRootCmd(cmd *cobra.Command, args []string) {
-	if !mainCfg.IsValid() {
-		fmt.Println("No valid configuration found...")
-		err := runInteractiveSetup(&mainCfg)
-		if err != nil {
-			fmt.Printf("An error has occured during the interactive setup: %v", err)
-		}
-		loadConfigAndSave(&mainCfg, false)
-		return
+func addConfigFileFlag(cmd *cobra.Command, flags *configFlags) {
+	cmd.Flags().StringVarP(&flags.file, "config-file", "c", "", "config file (default $HOME/.master-server/config.yaml)")
+}
+
+func newSetupCmd(flags *configFlags) *cobra.Command {
+	setup := &cobra.Command{
+		Use:   "setup",
+		Short: "Run the interactive setup and save the config file",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			opts := flags.options(cmd)
+			cfg, err := loadConfig(opts)
+			if err != nil {
+				return err
+			}
+			path, err := configPathInUse(opts)
+			if err != nil {
+				return err
+			}
+			_, err = runSetup(cfg, path, cmd.OutOrStdout())
+			return err
+		},
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	st, err := store.Open(ctx, mainCfg.Database.EffectiveDriver(), store.Options{
-		HeartbeatExpiration: time.Duration(mainCfg.HeartbeatExpiration) * time.Second,
-		ChallengeExpiration: time.Duration(mainCfg.ChallengeExpiration) * time.Second,
-		URL:                 mainCfg.Database.URL,
-		Name:                mainCfg.Database.Name,
-	})
-	if err != nil {
-		log.Fatalf("Unable to open the store: %v", err)
+	addConfigFileFlag(setup, flags)
+	return setup
+}
+
+func newClientCmd() *cobra.Command {
+	var timeout time.Duration
+	c := &cobra.Command{
+		Use:   "client <host:port>",
+		Short: "Query a master server interactively (LIST, JOIN, QUIT, HELP, STOP)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cl, err := client.Dial(args[0], client.WithTimeout(timeout))
+			if err != nil {
+				return err
+			}
+			defer cl.Close()
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return client.RunREPL(ctx, cl, cmd.InOrStdin(), cmd.OutOrStdout())
+		},
 	}
-	serveErr := server.New(st).ListenAndServe(ctx, fmt.Sprintf(":%d", mainCfg.Port))
-	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := st.Close(closeCtx); err != nil {
-		log.Printf("Unable to close the store: %v", err)
-	}
-	if serveErr != nil {
-		log.Fatalf("An error has occured with the server: %v", serveErr)
-	}
+	c.Flags().DurationVar(&timeout, "timeout", 3*time.Second, "time to wait for each reply")
+	return c
 }
