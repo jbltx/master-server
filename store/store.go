@@ -37,6 +37,8 @@ type Store interface {
 	// ListServers returns up to limit non-expired servers whose key is
 	// strictly greater than after.Key(), in ascending key order, keeping
 	// only those for which match returns true. A nil match keeps all.
+	// match is called at most once per server, in ascending key order, on
+	// the calling goroutine, so it may keep state between calls.
 	ListServers(ctx context.Context, after valve.Endpoint, limit int, match func(Server) bool) ([]Server, error)
 	// Close releases the store's resources.
 	Close(ctx context.Context) error

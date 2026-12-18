@@ -1,0 +1,131 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: go vet -tags nomongo ./...
+      - run: go test -race -tags nomongo ./...
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Pick the version used in archive names
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" = "tag" ]; then
+            version="${REF_NAME#v}"
+          else
+            version="$(git rev-parse --short HEAD)"
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Build and package every target
+        env:
+          OUT: dist
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT"
+          out="$(cd "$OUT" && pwd)"
+          work="$(mktemp -d)"
+          export CGO_ENABLED=0
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            exe=master-server
+            [ "$os" = windows ] && exe=master-server.exe
+            for variant in default nomongo; do
+              name=master-server
+              tags=()
+              if [ "$variant" = nomongo ]; then
+                name=master-server-nomongo
+                tags=(-tags nomongo)
+              fi
+              stage="$work/${name}_${os}_${arch}"
+              mkdir -p "$stage"
+              GOOS="$os" GOARCH="$arch" go build ${tags[@]+"${tags[@]}"} -trimpath -ldflags "-s -w" -o "$stage/$exe" .
+              cp LICENSE README.md "$stage/"
+              archive="${name}_${VERSION}_${os}_${arch}"
+              if [ "$os" = windows ]; then
+                (cd "$stage" && zip -q -X "$out/$archive.zip" "$exe" LICENSE README.md)
+              else
+                tar -C "$stage" -czf "$out/$archive.tar.gz" "$exe" LICENSE README.md
+              fi
+            done
+          done
+          (cd "$out" && sha256sum -- *.tar.gz *.zip > checksums.txt)
+          echo "NATIVE_BIN=$work/master-server_linux_amd64/master-server" >> "$GITHUB_ENV"
+          ls -l "$OUT"
+          cat "$OUT/checksums.txt"
+
+      - name: Check the version stamped in the binary
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          out="$("$NATIVE_BIN" --version)"
+          echo "$out"
+          if [ "$REF_TYPE" = "tag" ] && ! grep -qF -- "$REF_NAME" <<<"$out"; then
+            echo "::error::--version output does not contain $REF_NAME"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-files
+          path: dist
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          flags=(--generate-notes --verify-tag)
+          if [[ "$TAG" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$TAG" "${flags[@]}" dist/*

@@ -48,6 +48,10 @@ type infoDoc struct {
 	Secure    bool   `bson:"secure"`
 	Version   string `bson:"version"`
 	Product   string `bson:"product"`
+	AppID     int32  `bson:"appid"`
+	Tags      string `bson:"gametype"`
+	GameData  string `bson:"gamedata"`
+	Name      string `bson:"name"`
 }
 
 func toInfoDoc(i valve.ServerInfo) infoDoc {
@@ -55,6 +59,7 @@ func toInfoDoc(i valve.ServerInfo) infoDoc {
 		Protocol: i.Protocol, Challenge: i.Challenge, Players: i.Players, Max: i.Max, Bots: i.Bots,
 		GameDir: i.GameDir, Map: i.Map, Password: i.Password, OS: string(i.OS), Lan: i.Lan,
 		Region: int32(i.Region), Type: i.Type, Secure: i.Secure, Version: i.Version, Product: i.Product,
+		AppID: i.AppID, Tags: i.Tags, GameData: i.GameData, Name: i.Name,
 	}
 }
 
@@ -63,6 +68,7 @@ func (d infoDoc) info() valve.ServerInfo {
 		Protocol: d.Protocol, Challenge: d.Challenge, Players: d.Players, Max: d.Max, Bots: d.Bots,
 		GameDir: d.GameDir, Map: d.Map, Password: d.Password, OS: valve.OperatingSystem(d.OS), Lan: d.Lan,
 		Region: valve.Region(d.Region), Type: d.Type, Secure: d.Secure, Version: d.Version, Product: d.Product,
+		AppID: d.AppID, Tags: d.Tags, GameData: d.GameData, Name: d.Name,
 	}
 }
 

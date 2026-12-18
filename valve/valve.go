@@ -47,7 +47,10 @@ var (
 	challengeResponseHeader = []byte{0xFF, 0xFF, 0xFF, 0xFF, 0x73, 0x0A}
 )
 
-// challengeByteOrder is the byte order of the challenge number in a challenge
-// reply. It is unconfirmed against the Valve wiki; this is the one place to
-// change it.
+// challengeByteOrder is the byte order of the numbers in a challenge reply
+// and in an Xash3D challenge request. The open-source implementations cited here
+// all write them little-endian: FWGS/xash3d-master (put_u32_le in
+// crates/xash3d-protocol/src/net/master.rs), FWGS/pymaster (pack('I', ...)
+// and unpack('<I', ...) in pymaster.py) and anzz1/hlmaster (a native u32 on
+// x86 in hlmaster.c).
 var challengeByteOrder = binary.LittleEndian

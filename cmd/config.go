@@ -96,10 +96,15 @@ func loadConfig(opts loadOptions) (config.Config, error) {
 	v := viper.New()
 	def := config.NewDefaultConfig()
 	v.SetDefault("port", def.Port)
-	v.SetDefault("domain", def.Domain)
+	v.SetDefault("host", def.Host)
 	v.SetDefault("heartbeatexpiration", def.HeartbeatExpiration)
 	v.SetDefault("challengeexpiration", def.ChallengeExpiration)
+	v.SetDefault("pagesize", def.PageSize)
+	v.SetDefault("ratelimit.persecond", def.RateLimit.PerSecond)
+	v.SetDefault("ratelimit.burst", def.RateLimit.Burst)
+	v.SetDefault("ratelimit.global", def.RateLimit.Global)
 	v.SetDefault("dashboard.port", def.Dashboard.Port)
+	v.SetDefault("dashboard.host", def.Dashboard.Host)
 	// The driver defaults to empty so that a file with only a database URL
 	// resolves to mongo through EffectiveDriver; empty without a URL is memory.
 	v.SetDefault("database.driver", "")
@@ -118,6 +123,9 @@ func loadConfig(opts loadOptions) (config.Config, error) {
 		v.SetConfigType("yaml")
 		if err := v.ReadInConfig(); err != nil {
 			return config.Config{}, fmt.Errorf("read config file %s: %w", file, err)
+		}
+		if v.InConfig("domain") {
+			fmt.Fprintf(warn, "warning: %s: the domain key is no longer used; host sets the listen address (default %s)\n", file, def.Host)
 		}
 	} else if p := defaultConfigPath(opts.HomeDir); p != "" {
 		if err := writeConfigFile(p, def, true); err != nil {
