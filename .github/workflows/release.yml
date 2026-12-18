@@ -49,9 +49,19 @@ jobs:
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
+      - name: Fail if the checkout is not clean before building
+        run: |
+          set -euo pipefail
+          status="$(git status --porcelain)"
+          if [ -n "$status" ]; then
+            echo "::error::The working tree is not clean, so Go would stamp +dirty into the version"
+            echo "$status"
+            exit 1
+          fi
+
       - name: Build and package every target
         env:
-          OUT: dist
+          OUT: ${{ runner.temp }}/dist
         run: |
           set -euo pipefail
           mkdir -p "$OUT"
@@ -95,15 +105,19 @@ jobs:
           set -euo pipefail
           out="$("$NATIVE_BIN" --version)"
           echo "$out"
-          if [ "$REF_TYPE" = "tag" ] && ! grep -qF -- "$REF_NAME" <<<"$out"; then
-            echo "::error::--version output does not contain $REF_NAME"
+          if [[ "$out" == *+dirty* ]]; then
+            echo "::error::The binary was built from a modified tree"
+            exit 1
+          fi
+          if [ "$REF_TYPE" = "tag" ] && [ "$out" != "master-server version $REF_NAME" ]; then
+            echo "::error::Expected 'master-server version $REF_NAME'"
             exit 1
           fi
 
       - uses: actions/upload-artifact@v7
         with:
           name: release-files
-          path: dist/
+          path: ${{ runner.temp }}/dist/
           if-no-files-found: error
 
   publish:
