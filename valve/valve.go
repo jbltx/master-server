@@ -1,40 +1,53 @@
+// Package valve implements the wire format of Valve's legacy Master Server
+// Query Protocol. It holds pure encoding and decoding functions only.
 package valve
 
-// Region defines a part of the world where servers are located
+import "encoding/binary"
+
+// Region identifies the part of the world a game server is located in.
 type Region uint8
 
+// Region codes used in list requests and registrations.
 const (
-	// USEastCoast : United States - East Coast
-	USEastCoast  uint8 = 0x00
-	USWestCoast  uint8 = 0x01
-	SouthAmerica uint8 = 0x02
-	Europe       uint8 = 0x03
-	Asia         uint8 = 0x04
-	Australia    uint8 = 0x05
-	MiddleEast   uint8 = 0x06
-	Africa       uint8 = 0x07
-	AllRegions   uint8 = 0xFF
+	RegionUSEastCoast  Region = 0x00 // United States, east coast
+	RegionUSWestCoast  Region = 0x01 // United States, west coast
+	RegionSouthAmerica Region = 0x02 // South America
+	RegionEurope       Region = 0x03 // Europe
+	RegionAsia         Region = 0x04 // Asia
+	RegionAustralia    Region = 0x05 // Australia
+	RegionMiddleEast   Region = 0x06 // Middle East
+	RegionAfrica       Region = 0x07 // Africa
+	RegionAll          Region = 0xFF // Every region
 )
 
-// OperatingSystem defines which platform the server is launched from
+// OperatingSystem identifies the platform a game server runs on.
 type OperatingSystem string
 
+// Operating system codes used in registrations.
 const (
-	// Windows : Microsoft Windows
-	Windows string = "w"
-	Linux   string = "l"
-	OSX     string = "o"
+	Windows OperatingSystem = "w" // Microsoft Windows
+	Linux   OperatingSystem = "l" // Linux
+	OSX     OperatingSystem = "o" // macOS
 )
 
+// First bytes of the packets a master server receives.
 const (
+	// RequestServerListHeader starts a server list request.
 	RequestServerListHeader byte = 0x31
-	RequestJoinHeader       byte = 0x71
-	RequestQuitHeader       byte = 0x62
-	RequestChallengeHeader  byte = 0x30
+	// RequestJoinHeader is a challenge request.
+	RequestJoinHeader byte = 0x71
+	// RequestQuitHeader starts a quit packet.
+	RequestQuitHeader byte = 0x62
+	// RequestChallengeHeader starts a registration packet.
+	RequestChallengeHeader byte = 0x30
 )
 
 var (
-	ServerListHeader []byte = []byte{0xFF, 0xFF, 0xFF, 0xFF, 0x66, 0x0A}
-	ChallengeHeader  []byte = []byte{0xFF, 0xFF, 0xFF, 0xFF, 0x73, 0x0A}
-	QuitHeader       []byte = []byte{0x62, 0x0A, 0x00}
+	listResponseHeader      = []byte{0xFF, 0xFF, 0xFF, 0xFF, 0x66, 0x0A}
+	challengeResponseHeader = []byte{0xFF, 0xFF, 0xFF, 0xFF, 0x73, 0x0A}
 )
+
+// challengeByteOrder is the byte order of the challenge number in a challenge
+// reply. It is unconfirmed against the Valve wiki; this is the one place to
+// change it.
+var challengeByteOrder = binary.LittleEndian
