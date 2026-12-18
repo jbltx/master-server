@@ -1,404 +1,327 @@
+// Package server implements a UDP master server for Valve's legacy Master
+// Server Query Protocol on top of the valve wire format and a store.Store.
 package server
 
 import (
-	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
-	"log"
-	"math/rand"
+	"log/slog"
 	"net"
-	"strconv"
+	"sync"
 	"time"
 
+	"github.com/jbltx/master-server/store"
 	"github.com/jbltx/master-server/valve"
-
-	"github.com/jbltx/master-server/config"
-
-	"go.mongodb.org/mongo-driver/v2/bson"
-
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-var gameServersCollection *mongo.Collection
-var challengesCollection *mongo.Collection
+// DefaultPageSize is the number of servers per list reply.
+const DefaultPageSize = 25
 
-type MasterServer struct {
-	cfg config.Config
+// MaxPageSize is the largest page size. A full final page (header, 231
+// endpoints and the end marker) is 1398 bytes, within 1400.
+const MaxPageSize = 231
+
+const (
+	defaultRequestTimeout = 5 * time.Second
+	defaultWorkers        = 8
+	readBufferSize        = 2048
+	queueSizePerWorker    = 1024
+	minReadBackoff        = 5 * time.Millisecond
+	maxReadBackoff        = 500 * time.Millisecond
+)
+
+// Server answers master server queries and keeps its state in a store.Store.
+type Server struct {
+	st             store.Store
+	log            *slog.Logger
+	pageSize       int
+	requestTimeout time.Duration
+	workers        int
+
+	// readFrom replaces conn.ReadFromUDP when set; tests use it to inject read errors.
+	readFrom func(conn *net.UDPConn, buf []byte) (int, *net.UDPAddr, error)
 }
 
-func NewMasterServer(cfg config.Config) *MasterServer {
-	return &MasterServer{
-		cfg: cfg,
+// Option configures a Server.
+type Option func(*Server)
+
+// WithLogger sets the logger. The default is slog.Default().
+func WithLogger(l *slog.Logger) Option {
+	return func(s *Server) {
+		if l != nil {
+			s.log = l
+		}
 	}
 }
 
-type GameServer struct {
-	ID                bson.ObjectID `bson:"_id,omitempty"`
-	EndpointID        int64         `bson:"endpointID,omitempty"`
-	IP                string        `bson:"ip,omitempty"`
-	Port              int32         `bson:"port,omitempty"`
-	LastHeartbeatDate time.Time     `bson:"lastHeartbeatDate,omitempty"`
+// WithPageSize sets the number of servers per list reply, clamped to 1..MaxPageSize.
+func WithPageSize(n int) Option {
+	return func(s *Server) { s.pageSize = min(max(n, 1), MaxPageSize) }
 }
 
-type Challenge struct {
-	ID         bson.ObjectID `bson:"_id,omitempty"`
-	EndpointID int64         `bson:"endpointID,omitempty"`
-	Value      int32         `bson:"value,omitempty"`
-	UpdatedAt  time.Time     `bson:"updatedAt,omitempty"`
-}
-
-type ServerEndpoint struct {
-	IP   net.IP
-	Port uint16
-}
-
-var nullEndpoint ServerEndpoint = ServerEndpoint{
-	IP:   net.ParseIP("0.0.0.0"),
-	Port: 0,
-}
-
-func NewServerEndpoint(gameServer *GameServer) *ServerEndpoint {
-	return &ServerEndpoint{
-		IP:   net.ParseIP(gameServer.IP),
-		Port: uint16(gameServer.Port),
+// WithRequestTimeout sets the store deadline for handling one packet. The default is 5s.
+func WithRequestTimeout(d time.Duration) Option {
+	return func(s *Server) {
+		if d > 0 {
+			s.requestTimeout = d
+		}
 	}
 }
 
-func (c *ServerEndpoint) String() string {
-	p := strconv.Itoa(int(c.Port))
-	return c.IP.String() + ":" + p
+// WithWorkers sets the number of packet handler goroutines. The default is 8, the minimum 1.
+func WithWorkers(n int) Option {
+	return func(s *Server) { s.workers = max(n, 1) }
 }
 
-func (c *ServerEndpoint) Bytes() []byte {
-
-	buffer := new(bytes.Buffer)
-	buffer.WriteByte(c.IP[0])
-	buffer.WriteByte(c.IP[1])
-	buffer.WriteByte(c.IP[2])
-	buffer.WriteByte(c.IP[3])
-	binary.Write(buffer, binary.BigEndian, uint16(c.Port))
-
-	return buffer.Bytes()
+// New returns a Server that keeps its state in st. The caller owns st and closes it.
+func New(st store.Store, opts ...Option) *Server {
+	s := &Server{
+		st:             st,
+		log:            slog.Default(),
+		pageSize:       DefaultPageSize,
+		requestTimeout: defaultRequestTimeout,
+		workers:        defaultWorkers,
+	}
+	for _, o := range opts {
+		o(s)
+	}
+	return s
 }
 
-func (c *ServerEndpoint) Uint64() uint64 {
-	arr := []byte{0x00, 0x00, byte(c.Port >> 8), byte(c.Port & 0xFF), c.IP[0], c.IP[1], c.IP[2], c.IP[0]}
-	ret := binary.BigEndian.Uint64(arr)
-
-	// log.Println("The endpoint " + c.String() + " has a hash value equals to " + strconv.Itoa(int(ret)))
-
-	return ret
-}
-
-func handleServerListRequest(buffer []byte, endpoint *ServerEndpoint) []byte {
-	response := new(bytes.Buffer)
-	response.Write(valve.ServerListHeader)
-
-	opts := options.Find().SetSort(bson.D{{Key: "endpointID", Value: 1}}).SetLimit(config.ServerListMaxCount)
-	filter := bson.D{{Key: "endpointID", Value: bson.D{{Key: "$gt", Value: endpoint.Uint64()}}}}
-	cursor, err := gameServersCollection.Find(context.TODO(), filter, opts)
-
+// ListenAndServe binds a udp4 socket on addr (for example ":27010") and serves until ctx is done.
+func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
+	ua, err := net.ResolveUDPAddr("udp4", addr)
 	if err != nil {
-		log.Fatal(err)
+		return fmt.Errorf("server: resolve %q: %w", addr, err)
 	}
-
-	returnedServerCount := cursor.RemainingBatchLength()
-
-	for cursor.Next(context.TODO()) {
-		var gameServer GameServer
-		if err = cursor.Decode(&gameServer); err != nil {
-			log.Fatal(err)
-		}
-		endpoint := NewServerEndpoint(&gameServer)
-		response.Write(endpoint.Bytes())
+	conn, err := net.ListenUDP("udp4", ua)
+	if err != nil {
+		return fmt.Errorf("server: listen %q: %w", addr, err)
 	}
-
-	if returnedServerCount < int(config.ServerListMaxCount) {
-		response.Write(nullEndpoint.Bytes())
-	}
-
-	return response.Bytes()
+	s.log.Info("master server listening", slog.String("addr", conn.LocalAddr().String()))
+	return s.Serve(ctx, conn)
 }
 
-func handleJoinRequest(endpoint *ServerEndpoint) []byte {
-	response := new(bytes.Buffer)
-	response.Write(valve.ChallengeHeader)
-	challengeNumber := int32(rand.Int())
-	binary.Write(response, binary.BigEndian, challengeNumber)
-	opts := options.UpdateOne().SetUpsert(true) // create a new document if not already here
-	filter := bson.D{{Key: "endpointID", Value: endpoint.Uint64()}}
-	update := bson.D{{Key: "$set", Value: bson.D{{Key: "value", Value: challengeNumber}, {Key: "updatedAt", Value: time.Now()}}}}
-	res, err := challengesCollection.UpdateOne(context.TODO(), filter, update, opts)
-	if err != nil {
-		log.Fatal(err)
-	}
-	if res.UpsertedCount == 0 {
-		log.Println("[INFO] JOIN - An endpoint has been updated in the challenge database (" + endpoint.String() + ")")
-	} else {
-		log.Println("[INFO] JOIN - A new endpoint has been added in the challenge database (" + endpoint.String() + ")")
-	}
-	return response.Bytes()
+type datagram struct {
+	addr    *net.UDPAddr
+	from    valve.Endpoint
+	payload []byte
 }
 
-func handleQuitRequest(endpoint *ServerEndpoint) {
-	res, err := gameServersCollection.DeleteOne(context.TODO(), bson.D{{Key: "endpointID", Value: endpoint.Uint64()}})
-	if err != nil {
-		log.Fatal(err)
+// Serve handles packets from conn until ctx is done, then closes conn. It returns nil when stopped by ctx.
+//
+// Each worker owns a bounded queue, and every datagram goes to the worker
+// chosen by its sender, so packets from one endpoint are handled in arrival
+// order and a flooding source can fill only its own queue.
+func (s *Server) Serve(ctx context.Context, conn *net.UDPConn) error {
+	queues := make([]chan datagram, s.workers)
+	var wg sync.WaitGroup
+	for i := range queues {
+		q := make(chan datagram, queueSizePerWorker)
+		queues[i] = q
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for d := range q {
+				if ctx.Err() != nil {
+					continue // abandon the backlog on shutdown
+				}
+				s.serveOne(ctx, conn, d)
+			}
+		}()
 	}
-	if res.DeletedCount == 0 {
-		log.Println("[WARN] QUIT - Received a request for an unknown endpoint (" + endpoint.String() + ")")
-	} else {
-		log.Println("[INFO] QUIT - An endpoint has been removed from the database (" + endpoint.String() + ")")
-	}
-}
 
-func handleChallengeRequest(req []byte, endpoint *ServerEndpoint) {
-	var challengeReq valve.ChallengeRequest
-	err := valve.UnmarshallChallenge(req, &challengeReq)
-	if err != nil {
-		log.Fatal(err)
-	}
-	filter := bson.D{{Key: "endpointID", Value: endpoint.Uint64()}}
-	var challengeEntry Challenge
-	err = challengesCollection.FindOne(context.TODO(), filter).Decode(&challengeEntry)
-	if err != nil {
-		if err == mongo.ErrNoDocuments {
-			// ? (jbltx) blacklist endpoint ?
-			return
+	stop := make(chan struct{})
+	watcherDone := make(chan struct{})
+	go func() {
+		defer close(watcherDone)
+		select {
+		case <-ctx.Done():
+		case <-stop:
 		}
-		log.Fatal(err)
-	}
-	challengesCollection.DeleteOne(context.TODO(), filter)
-	if challengeEntry.Value != challengeReq.ChallengeValue {
-		// ? (jbltx) blacklist endpoint ?
-	} else {
-		// todo (jbltx) For now we don't use challenge infos,
-		// todo (jbltx) maybe store them in database ?
-		gameServer := GameServer{
-			EndpointID:        int64(endpoint.Uint64()),
-			IP:                endpoint.IP.String(),
-			Port:              int32(endpoint.Port),
-			LastHeartbeatDate: time.Now(),
-		}
-		opts := options.UpdateOne().SetUpsert(true) // create a new document if not already here
-		update := bson.D{{Key: "$set", Value: gameServer}}
-		res, err := gameServersCollection.UpdateOne(context.TODO(), filter, update, opts)
-		if err != nil {
-			log.Fatal(err)
-		}
-		if res.UpsertedCount == 0 {
-			log.Println("[INFO] CHALLENGE - An endpoint has been updated in the database (" + endpoint.String() + ")")
-		} else {
-			log.Println("[INFO] CHALLENGE - A new endpoint has been added in the database (" + endpoint.String() + ")")
-		}
-	}
-}
-
-// func setupDatabase(db *mongo.Database) {
-
-// 	collectionNames, colErr := db.ListCollectionNames(context.TODO(), bson.D{})
-// 	if colErr != nil {
-// 		log.Fatal(colErr)
-// 	}
-
-// 	for _, col := range collectionNames {
-// 		if dropErr := db.Collection(col).Drop(context.TODO()); dropErr != nil {
-// 			log.Fatal(dropErr)
-// 		}
-// 	}
-
-// 	serversCollectionSchema := bson.M{
-// 		"bsonType": "object",
-// 		"required": []string{"endpointID", "ip", "port", "lastHeartbeatDate"},
-// 		"properties": bson.M{
-// 			"endpointID": bson.M{
-// 				"bsonType":    "long",
-// 				"description": "the endpoint Hash",
-// 			},
-// 			"ip": bson.M{
-// 				"bsonType":    "string",
-// 				"description": "the endpoint IP address",
-// 			},
-// 			"port": bson.M{
-// 				"bsonType":    "int",
-// 				"maximum":     65535,
-// 				"description": "the endpoint Port",
-// 			},
-// 			"lastHeartbeatDate": bson.M{
-// 				"bsonType":    "date",
-// 				"description": "the last time when the heartbeat has been received",
-// 			},
-// 		},
-// 	}
-// 	serversCollectionValidator := bson.M{
-// 		"$jsonSchema": serversCollectionSchema,
-// 	}
-// 	serversCollectionOpts := options.CreateCollection().SetValidator(serversCollectionValidator)
-// 	err := db.CreateCollection(context.TODO(), serversCollectionName, serversCollectionOpts)
-// 	if err != nil {
-// 		log.Fatal(err)
-// 	}
-// 	serversCollectionIndices := []mongo.IndexModel{
-// 		{
-// 			Keys:    bson.D{{"endpointID", 1}},
-// 			Options: options.Index().SetUnique(true),
-// 		},
-// 		{
-// 			Keys:    bson.D{{"lastHeartbeatDate", 1}},
-// 			Options: options.Index().SetExpireAfterSeconds(serverEntryExpiration),
-// 		},
-// 	}
-// 	opts := options.CreateIndexes().SetMaxTime(2 * time.Second)
-// 	db.Collection(serversCollectionName).Indexes().CreateMany(context.TODO(), serversCollectionIndices, opts)
-
-// 	challengesCollectionSchema := bson.M{
-// 		"bsonType": "object",
-// 		"required": []string{"endpointID", "value"},
-// 		"properties": bson.M{
-// 			"endpointID": bson.M{
-// 				"bsonType":    "long",
-// 				"description": "the endpoint Hash",
-// 			},
-// 			"value": bson.M{
-// 				"bsonType":    "int",
-// 				"description": "the challenged requested to the gameserver",
-// 			},
-// 			"updatedAt": bson.M{
-// 				"bsonType":    "date",
-// 				"description": "last update date",
-// 			},
-// 		},
-// 	}
-// 	challengesCollectionValidator := bson.M{
-// 		"$jsonSchema": challengesCollectionSchema,
-// 	}
-// 	challengesCollectionOpts := options.CreateCollection().SetValidator(challengesCollectionValidator)
-// 	err = db.CreateCollection(context.TODO(), challengesCollectionName, challengesCollectionOpts)
-// 	if err != nil {
-// 		log.Fatal(err)
-// 	}
-// 	challengesCollectionIndices := []mongo.IndexModel{
-// 		{
-// 			Keys:    bson.D{{"endpointID", 1}},
-// 			Options: options.Index().SetUnique(true),
-// 		},
-// 		{
-// 			Keys:    bson.D{{"updatedAt", 1}},
-// 			Options: options.Index().SetExpireAfterSeconds(challengeEntryExpiration),
-// 		},
-// 	}
-// 	db.Collection(challengesCollectionName).Indexes().CreateMany(context.TODO(), challengesCollectionIndices, opts)
-// }
-
-// func populateDatabase() {
-
-// 	ctx, _ := context.WithTimeout(context.Background(), 10*time.Second)
-
-// 	gs := GameServer{
-// 		EndpointID:        123456789,
-// 		IP:                "192.168.2.16",
-// 		Port:              27015,
-// 		LastHeartbeatDate: time.Now(),
-// 	}
-
-// 	res, err := gameServersCollection.InsertOne(ctx, gs)
-
-// 	if err != nil {
-// 		log.Fatal(err)
-// 	}
-
-// 	log.Println(res.InsertedID.(primitive.ObjectID).Hex())
-
-// 	ch := Challenge{
-// 		EndpointID: 123456789,
-// 		Value:      123,
-// 		UpdatedAt:  time.Now(),
-// 	}
-
-// 	res, err = challengesCollection.InsertOne(ctx, ch)
-
-// 	log.Println(res.InsertedID.(primitive.ObjectID).Hex())
-// }
-
-func (ms *MasterServer) Listen() error {
-
-	mongoClient, err := mongo.Connect(options.Client().ApplyURI(ms.cfg.Database.URL))
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	defer func() {
-		if err = mongoClient.Disconnect(ctx); err != nil {
-			panic(err)
-		}
+		conn.Close()
 	}()
 
-	db := mongoClient.Database(ms.cfg.Database.Name)
-
-	// // ! Start DEBUG
-	// args := os.Args
-	// if len(args) > 1 && args[1] == "setup" {
-	// 	setupDatabase(db)
-	// 	return
-	// }
-	// // ! End DEBUG
-
-	gameServersCollection = db.Collection(config.ServersCollectionName)
-	challengesCollection = db.Collection(config.ChallengesCollectionName)
-
-	// // ! Start DEBUG
-	// if len(args) > 1 && args[1] == "populate" {
-	// 	populateDatabase()
-	// 	return
-	// }
-	// // ! End DEBUG
-
-	s, err := net.ResolveUDPAddr("udp4", ":"+strconv.Itoa(int(ms.cfg.Port)))
-	if err != nil {
-		return err
+	err := s.readLoop(ctx, conn, queues)
+	close(stop)
+	<-watcherDone
+	for _, q := range queues {
+		close(q)
 	}
-
-	connection, err := net.ListenUDP("udp4", s)
-	if err != nil {
-		return err
+	wg.Wait()
+	if ctx.Err() != nil {
+		return nil
 	}
+	return err
+}
 
-	defer connection.Close()
-	buffer := make([]byte, 1600) // standard MTU size -- no packet should be bigger
-	rand.Seed(time.Now().Unix())
+func (s *Server) read(conn *net.UDPConn, buf []byte) (int, *net.UDPAddr, error) {
+	if s.readFrom != nil {
+		return s.readFrom(conn, buf)
+	}
+	return conn.ReadFromUDP(buf)
+}
 
+// readLoop reads datagrams until ctx is done or conn is closed. Other read
+// errors, such as an ICMP port unreachable reported on the next read, are
+// logged and retried after a backoff.
+func (s *Server) readLoop(ctx context.Context, conn *net.UDPConn, queues []chan datagram) error {
+	buf := make([]byte, readBufferSize)
+	backoff := time.Duration(0)
 	for {
-		n, addr, err := connection.ReadFromUDP(buffer)
-
+		n, addr, err := s.read(conn, buf)
 		if err != nil {
-			fmt.Println(err)
-			continue
-		}
-
-		endpoint := &ServerEndpoint{
-			IP:   addr.IP,
-			Port: uint16(addr.Port),
-		}
-
-		reqHeader := buffer[0]
-		var response []byte = nil
-		switch reqHeader {
-		case valve.RequestServerListHeader:
-			response = handleServerListRequest(buffer[1:n-2], endpoint)
-		case valve.RequestJoinHeader:
-			response = handleJoinRequest(endpoint)
-		case valve.RequestQuitHeader:
-			if bytes.Equal(buffer, valve.QuitHeader) {
-				handleQuitRequest(endpoint)
+			if ctx.Err() != nil {
+				return nil
 			}
-		case valve.RequestChallengeHeader:
-			handleChallengeRequest(buffer[1:n-2], endpoint)
-		default:
+			if errors.Is(err, net.ErrClosed) {
+				return fmt.Errorf("server: read: %w", err)
+			}
+			backoff = min(max(backoff*2, minReadBackoff), maxReadBackoff)
+			s.log.Warn("read error, retrying", slog.Any("err", err), slog.Duration("backoff", backoff))
+			t := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return nil
+			case <-t.C:
+			}
 			continue
 		}
-
-		if response != nil {
-			_, err = connection.WriteToUDP(response, addr)
+		backoff = 0
+		from, err := valve.EndpointFromUDPAddr(addr)
+		if err != nil {
+			s.log.Debug("non-IPv4 sender dropped", slog.Any("from", addr))
+			continue
+		}
+		d := datagram{addr: addr, from: from, payload: append([]byte(nil), buf[:n]...)}
+		select {
+		case queues[from.Key()%uint64(len(queues))] <- d:
+		default:
+			s.log.Debug("queue full, datagram dropped", slog.String("from", from.String()))
 		}
 	}
+}
+
+func (s *Server) serveOne(ctx context.Context, conn *net.UDPConn, d datagram) {
+	from := d.from
+	defer func() {
+		if r := recover(); r != nil {
+			s.log.Error("packet handler panicked", slog.String("from", from.String()), slog.Any("panic", r))
+		}
+	}()
+	pctx, cancel := context.WithTimeout(ctx, s.requestTimeout)
+	defer cancel()
+	reply := s.handle(pctx, from, d.payload)
+	if reply == nil {
+		return
+	}
+	if _, err := conn.WriteToUDP(reply, d.addr); err != nil && ctx.Err() == nil {
+		s.log.Warn("write reply", slog.String("to", from.String()), slog.Any("err", err))
+	}
+}
+
+// handle processes one packet from an IPv4 sender and returns the reply to
+// send, or nil for none.
+func (s *Server) handle(ctx context.Context, from valve.Endpoint, packet []byte) []byte {
+	if len(packet) == 0 {
+		s.log.Debug("empty datagram dropped", slog.String("from", from.String()))
+		return nil
+	}
+	switch packet[0] {
+	case valve.RequestServerListHeader:
+		return s.handleList(ctx, from, packet)
+	case valve.RequestJoinHeader:
+		return s.issueChallenge(ctx, from)
+	case valve.RequestChallengeHeader:
+		return s.handleRegistration(ctx, from, packet)
+	case valve.RequestQuitHeader:
+		if valve.IsQuit(packet) {
+			s.handleQuit(ctx, from)
+		} else {
+			s.log.Debug("malformed quit dropped", slog.String("from", from.String()), slog.Int("len", len(packet)))
+		}
+		return nil
+	default:
+		s.log.Debug("unknown packet dropped", slog.String("from", from.String()), slog.Int("first", int(packet[0])))
+		return nil
+	}
+}
+
+func (s *Server) handleList(ctx context.Context, from valve.Endpoint, packet []byte) []byte {
+	req, err := valve.ParseListRequest(packet)
+	if err != nil {
+		s.log.Debug("malformed list request", slog.String("from", from.String()), slog.Any("err", err))
+		return nil
+	}
+	filter := valve.ParseFilter(req.Filter)
+	match := func(srv store.Server) bool { return filter.Match(req.Region, srv.Info) }
+	servers, err := s.st.ListServers(ctx, req.Seed, s.pageSize+1, match)
+	if err != nil {
+		s.log.Error("list servers", slog.String("from", from.String()), slog.Any("err", err))
+		return nil
+	}
+	final := len(servers) <= s.pageSize
+	if !final {
+		servers = servers[:s.pageSize]
+	}
+	eps := make([]valve.Endpoint, len(servers))
+	for i, srv := range servers {
+		eps[i] = srv.Endpoint
+	}
+	return valve.MarshalListResponse(eps, final)
+}
+
+func (s *Server) issueChallenge(ctx context.Context, from valve.Endpoint) []byte {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		s.log.Error("generate challenge", slog.Any("err", err))
+		return nil
+	}
+	challenge := int32(binary.LittleEndian.Uint32(b[:]))
+	if err := s.st.PutChallenge(ctx, from, challenge); err != nil {
+		s.log.Error("store challenge", slog.String("from", from.String()), slog.Any("err", err))
+		return nil
+	}
+	return valve.MarshalChallengeResponse(challenge)
+}
+
+func (s *Server) handleRegistration(ctx context.Context, from valve.Endpoint, packet []byte) []byte {
+	info, err := valve.ParseRegistration(packet)
+	if err != nil {
+		s.log.Debug("malformed registration", slog.String("from", from.String()), slog.Any("err", err))
+		return nil
+	}
+	want, found, err := s.st.TakeChallenge(ctx, from)
+	if err != nil {
+		s.log.Error("take challenge", slog.String("from", from.String()), slog.Any("err", err))
+		return nil
+	}
+	if !found || want != info.Challenge {
+		s.log.Debug("registration with invalid challenge", slog.String("from", from.String()), slog.Bool("pending", found))
+		return s.issueChallenge(ctx, from)
+	}
+	created, err := s.st.UpsertServer(ctx, from, info)
+	if err != nil {
+		s.log.Error("upsert server", slog.String("from", from.String()), slog.Any("err", err))
+		return nil
+	}
+	msg := "server refreshed"
+	if created {
+		msg = "server registered"
+	}
+	s.log.Info(msg, slog.String("endpoint", from.String()), slog.String("gamedir", info.GameDir), slog.String("map", info.Map))
+	return nil
+}
+
+func (s *Server) handleQuit(ctx context.Context, from valve.Endpoint) {
+	deleted, err := s.st.DeleteServer(ctx, from)
+	if err != nil {
+		s.log.Error("delete server", slog.String("from", from.String()), slog.Any("err", err))
+		return
+	}
+	s.log.Info("server quit", slog.String("endpoint", from.String()), slog.Bool("registered", deleted))
 }

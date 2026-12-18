@@ -7,13 +7,6 @@ import (
 	"strings"
 )
 
-// Legacy MongoDB collection names and server list page size.
-const (
-	ServersCollectionName    string = "game-servers"
-	ChallengesCollectionName string = "challenges"
-	ServerListMaxCount       int64  = 25
-)
-
 // Storage driver names accepted in DatabaseConfig.Driver.
 const (
 	DriverMemory = "memory"

@@ -2,14 +2,18 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/AlecAivazis/survey/v2/terminal"
 
@@ -21,13 +25,13 @@ import (
 
 	"github.com/jbltx/master-server/config"
 	"github.com/jbltx/master-server/server"
+	"github.com/jbltx/master-server/store"
 )
 
 var (
-	port         uint16
-	cfgFile      string
-	masterServer *server.MasterServer
-	mainCfg      config.Config
+	port    uint16
+	cfgFile string
+	mainCfg config.Config
 )
 
 // RootCmd is the root command used to start the Master Server
@@ -200,8 +204,24 @@ func runRootCmd(cmd *cobra.Command, args []string) {
 		loadConfigAndSave(&mainCfg, false)
 		return
 	}
-	masterServer = server.NewMasterServer(mainCfg)
-	if err := masterServer.Listen(); err != nil {
-		log.Fatalf("An error has occured with the server: %v", err)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	st, err := store.Open(ctx, mainCfg.Database.EffectiveDriver(), store.Options{
+		HeartbeatExpiration: time.Duration(mainCfg.HeartbeatExpiration) * time.Second,
+		ChallengeExpiration: time.Duration(mainCfg.ChallengeExpiration) * time.Second,
+		URL:                 mainCfg.Database.URL,
+		Name:                mainCfg.Database.Name,
+	})
+	if err != nil {
+		log.Fatalf("Unable to open the store: %v", err)
+	}
+	serveErr := server.New(st).ListenAndServe(ctx, fmt.Sprintf(":%d", mainCfg.Port))
+	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := st.Close(closeCtx); err != nil {
+		log.Printf("Unable to close the store: %v", err)
+	}
+	if serveErr != nil {
+		log.Fatalf("An error has occured with the server: %v", serveErr)
 	}
 }
