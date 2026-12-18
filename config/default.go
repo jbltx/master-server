@@ -5,11 +5,10 @@ func NewDefaultConfig() Config {
 	return Config{
 		Port:                27010,
 		Domain:              "localhost",
-		HeartbeatExpiration: 300,
+		HeartbeatExpiration: 600,
 		ChallengeExpiration: 30,
 		Database: DatabaseConfig{
-			URL:  "",
-			Name: "",
+			Driver: DriverMemory,
 		},
 		Dashboard: DashboardConfig{
 			Port: 3000,
