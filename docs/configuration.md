@@ -62,10 +62,10 @@ A commented copy is in [examples/config.yaml](../examples/config.yaml).
 | `challengeexpiration` | integer | `30` | greater than 0 | Seconds a challenge number stays valid. |
 | `pagesize` | integer | `231` | 1 to 231 | Servers per list reply. |
 | `ratelimit.persecond` | number | `10` | 0 or more | Datagrams per second accepted from one IPv4 address. `0` turns this limit off. |
-| `ratelimit.burst` | integer | `60` | 0 or more | Datagrams one address may send at once. `0` acts as `1`. |
+| `ratelimit.burst` | integer | `60` | 1 or more when `ratelimit.persecond` is above 0, else 0 or more | Datagrams one address may send at once. |
 | `ratelimit.global` | number | `5000` | 0 or more | Datagrams per second accepted from all senders together. `0` turns this limit off. |
 | `dashboard.port` | integer | `0` | 0 to 65535 | TCP port of the status page. `0` turns the page off. |
-| `dashboard.host` | string | `127.0.0.1` | an IP address literal (IPv4 or IPv6) | Address the status page listens on. Checked only when `dashboard.port` is not 0. |
+| `dashboard.host` | string | `127.0.0.1` | an IP address literal (IPv4 or IPv6) | Address the status page listens on. An IPv4 address listens on IPv4 only, and an IPv6 address on IPv6 only. Checked only when `dashboard.port` is not 0. |
 | `database.driver` | string | empty | `memory`, `mongo`, or empty | Storage driver. Empty means `mongo` when `database.url` is set and `memory` otherwise. Case and surrounding spaces are ignored. See [Storage drivers](#storage-drivers). |
 | `database.url` | string | empty | a MongoDB connection string | Used by the `mongo` driver. |
 | `database.name` | string | empty | a database name | Used by the `mongo` driver. |
@@ -152,7 +152,7 @@ The questions, in order:
 | `MongoDB URL` (only for `mongo`) | not empty |
 | `MongoDB database name` (only for `mongo`) | not empty |
 
-A wrong answer shows the error and asks again. Setup does not ask for `dashboard.host`, the expirations, the page size or the rate limits; edit the file for those. It keeps their current values, except that an expiration of 0 or less is replaced by its default.
+A wrong answer shows the error and asks again. Setup does not ask for `dashboard.host`, the expirations, the page size or the rate limits; edit the file for those. It keeps their current values, except that an expiration of 0 or less is replaced by its default, and so is a `ratelimit.burst` below 1 when `ratelimit.persecond` is above 0.
 
 After the last answer, the whole config is validated, then written with mode `0600` and setup prints:
 
@@ -181,7 +181,7 @@ When the configuration is invalid, the server prints the reason. Then:
   error: invalid configuration from the -p flag or MASTERSERVER_* environment variables; setup cannot fix it, change or unset them
   ```
 
-- Otherwise, if standard input is a terminal, it starts the interactive setup. When setup saves the file, it prints `Start master-server again to use it.` and exits with status 0 without serving. Start it again.
+- Otherwise, if standard input is a terminal, it starts the interactive setup. When setup saves the file, it prints `Start master-server again to use it.` and exits with status 0 without serving. Start it again. When you cancel setup with Ctrl-C, it prints `Setup cancelled.`, saves nothing and exits with status 1 and `error: setup cancelled; the configuration is still invalid`.
 - Otherwise, for example under systemd or in a container, it exits with status 1:
 
 ```text
@@ -204,6 +204,7 @@ The server checks the configuration at start and stops at the first invalid valu
 | `config: pagesize must be between 1 and 231, got 500` | Set `pagesize` from 1 to 231. |
 | `config: ratelimit.persecond must not be negative, got -1` | Use 0 to turn the limit off. |
 | `config: ratelimit.burst must not be negative, got -1` | Use 0 or more. |
+| `config: ratelimit.burst must be at least 1 when ratelimit.persecond is set, got 0` | Use 1 or more, or set `ratelimit.persecond` to 0 to turn the per-address limit off. |
 | `config: ratelimit.global must not be negative, got -1` | Use 0 to turn the limit off. |
 | `config: dashboard.host must be an IP address literal, got "localhost"` | Only checked when `dashboard.port` is not 0. Use `127.0.0.1`, not `localhost`. |
 | `config: the mongo driver requires both a database URL and a database name` | Set `database.url` and `database.name`. |
@@ -232,6 +233,7 @@ Files written by versions before 0.1.0 still load:
 - Older versions wrote `dashboard.port: 3000`. Such a file turns the status page on, on port 3000, listening on `127.0.0.1`, since it has no `dashboard.host`. Set `dashboard.port: 0` to turn it off.
 - Keys a file does not have, such as `pagesize` and `ratelimit`, take their defaults.
 
+- Until 0.1.2, `ratelimit.burst: 0` with `ratelimit.persecond` above 0 was accepted and acted as a burst of 1. Since 0.1.3 such a file is invalid; set `burst` to 1 or more.
 - Unknown keys get a warning since 0.1.2; see [Unknown keys and variables](#unknown-keys-and-variables).
 - Files written on first run by 0.1.0 and 0.1.1 say `database.driver: memory`. With such a file, a `database.url` is ignored, with a warning; see [Storage drivers](#storage-drivers). Remove the `driver` line, or set it to `mongo`, to use MongoDB.
 

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/jbltx/master-server/server"
@@ -106,9 +107,11 @@ func plain(w http.ResponseWriter, code int, msg string) {
 }
 
 // ListenAndServe serves on addr (for example "127.0.0.1:3000") until ctx is
-// done, then shuts down gracefully. It returns nil when stopped by ctx.
+// done, then shuts down gracefully. It returns nil when stopped by ctx. An
+// IPv4 host listens on IPv4 only and an IPv6 host on IPv6 only, so
+// "0.0.0.0:3000" does not also accept IPv6 connections.
 func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
-	ln, err := net.Listen("tcp", addr)
+	ln, err := net.Listen(listenNetwork(addr), addr)
 	if err != nil {
 		return err
 	}
@@ -395,3 +398,20 @@ th { background: #f3f3f3; }
 </body>
 </html>
 `
+
+// listenNetwork returns "tcp4" for an IPv4 host in addr, "tcp6" for an IPv6
+// host and "tcp" when the host is not an IP address literal.
+func listenNetwork(addr string) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "tcp"
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return "tcp"
+	}
+	if ip.Unmap().Is4() {
+		return "tcp4"
+	}
+	return "tcp6"
+}

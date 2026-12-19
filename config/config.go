@@ -100,6 +100,9 @@ func (cfg *Config) Validate() error {
 	if cfg.RateLimit.Burst < 0 {
 		return fmt.Errorf("config: ratelimit.burst must not be negative, got %d", cfg.RateLimit.Burst)
 	}
+	if cfg.RateLimit.PerSecond > 0 && cfg.RateLimit.Burst < 1 {
+		return fmt.Errorf("config: ratelimit.burst must be at least 1 when ratelimit.persecond is set, got %d", cfg.RateLimit.Burst)
+	}
 	if cfg.RateLimit.Global < 0 {
 		return fmt.Errorf("config: ratelimit.global must not be negative, got %v", cfg.RateLimit.Global)
 	}

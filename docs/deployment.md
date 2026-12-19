@@ -45,7 +45,7 @@ The status page has no authentication. Keep `dashboard.host` on `127.0.0.1`, or 
 From a [release](https://github.com/jbltx/master-server/releases): each archive is named `master-server_<version>_<os>_<arch>.tar.gz` (`.zip` on Windows), where `<version>` is the tag without its `v`. The `master-server-nomongo_...` archives hold a binary built without the MongoDB driver. Check the archive against `checksums.txt`, then install the binary:
 
 ```sh
-version=0.1.2
+version=0.1.3
 curl -LO "https://github.com/jbltx/master-server/releases/download/v${version}/master-server_${version}_linux_amd64.tar.gz"
 curl -LO "https://github.com/jbltx/master-server/releases/download/v${version}/checksums.txt"
 sha256sum -c checksums.txt --ignore-missing
@@ -149,8 +149,8 @@ If you set `port` or `dashboard.port` below 1024, the unit's empty `CapabilityBo
 No image is published to a registry. Build it yourself from the [`Dockerfile`](../Dockerfile) at the repository root:
 
 ```sh
-docker build --build-arg VERSION=0.1.2 -t master-server:0.1.2 .
-docker build --build-arg VERSION=0.1.2 --build-arg TAGS=nomongo -t master-server:0.1.2-nomongo .
+docker build --build-arg VERSION=0.1.3 -t master-server:0.1.3 .
+docker build --build-arg VERSION=0.1.3 --build-arg TAGS=nomongo -t master-server:0.1.3-nomongo .
 ```
 
 `VERSION` is what `--version` and the status page show: the image prints `master-server version <VERSION>`, or `master-server version dev` without the argument. `TAGS=nomongo` leaves the MongoDB driver out. The image is based on `gcr.io/distroless/static-debian12:nonroot`: it runs as a non-root user and carries CA certificates for MongoDB over TLS.
@@ -162,7 +162,7 @@ docker run -d --name master-server --network host \
   -e MASTERSERVER_DATABASE_DRIVER=mongo \
   -e MASTERSERVER_DATABASE_URL='mongodb://master:secret@db.example.internal:27017/?tls=true' \
   -e MASTERSERVER_DATABASE_NAME=masterserver \
-  master-server:0.1.2
+  master-server:0.1.3
 ```
 
 Set `MASTERSERVER_DATABASE_DRIVER=mongo` explicitly. Without `-c`, the process writes a default config file under its home directory in the container on first start. That file leaves the driver empty, so a URL alone selects MongoDB, but a file kept from 0.1.0 or 0.1.1, or one saved by `setup` with the memory driver, says `driver: memory`, and then the URL is ignored with a warning. Setting the driver explicitly does not depend on which file is there.
@@ -174,7 +174,7 @@ With a mounted config file:
 ```sh
 docker run -d --name master-server --network host \
   -v /etc/master-server/config.yaml:/etc/master-server/config.yaml:ro \
-  master-server:0.1.2 -c /etc/master-server/config.yaml
+  master-server:0.1.3 -c /etc/master-server/config.yaml
 ```
 
 The process runs as uid 65532, so the mounted file must be readable by that uid.
@@ -196,10 +196,10 @@ To reach the status page from the host:
     -p 127.0.0.1:8080:8080/tcp \
     -e MASTERSERVER_DASHBOARD_PORT=8080 \
     -e MASTERSERVER_DASHBOARD_HOST=0.0.0.0 \
-    master-server:0.1.2
+    master-server:0.1.3
   ```
 
-  The page then listens on every interface in the container (the log shows `status page listening addr=[::]:8080`), and the server logs a warning that it is reachable from other machines; here only the host's loopback can reach it, at `http://127.0.0.1:8080/api/status`.
+  The page then listens on every IPv4 interface in the container (the log shows `status page listening addr=0.0.0.0:8080`), and the server logs a warning that it is reachable from other machines; here only the host's loopback can reach it, at `http://127.0.0.1:8080/api/status`.
 
 `docker stop` sends SIGTERM; the process exits with status 0, well within the default stop timeout. `docker restart` works too.
 

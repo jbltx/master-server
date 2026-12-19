@@ -65,13 +65,13 @@ func TestEchoAfterBadRegistration(t *testing.T) {
 	if err != nil || len(reply) != 14 || !hasEcho || echo != 0xCAFEF00D {
 		t.Fatalf("reply %x: echo %x %v %v", reply, echo, hasEcho, err)
 	}
-	if ch == first {
-		t.Fatal("bad registration did not get a new challenge")
+	if ch != first {
+		t.Fatalf("bad registration got challenge %d, want the pending %d", ch, first)
 	}
 	if r := s.handle(ctx, echoFrom, registrationPacket(ch)); r != nil {
 		t.Fatalf("reply to a valid registration: %x", r)
 	}
-	if st := s.Stats(); st.Registrations != 1 || st.BadChallenges != 1 || st.Challenges != 2 {
+	if st := s.Stats(); st.Registrations != 1 || st.BadChallenges != 1 || st.Challenges != 1 {
 		t.Fatalf("stats %+v", st)
 	}
 	// The successful registration forgot the number.
@@ -206,7 +206,7 @@ func TestEchoOverUDP(t *testing.T) {
 		t.Fatalf("reply %x", reply)
 	}
 	registerRaw(t, c, st, ch)
-	if s := settledStats(t, srv, 2); s.BadChallenges != 1 || s.Challenges != 2 || s.Registrations != 1 {
+	if s := settledStats(t, srv, 2); s.BadChallenges != 1 || s.Challenges != 1 || s.Registrations != 1 {
 		t.Fatalf("stats %+v", s)
 	}
 }

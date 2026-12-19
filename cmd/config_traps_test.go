@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -177,5 +178,38 @@ func TestRootHelpPortFlag(t *testing.T) {
 	}
 	if strings.Contains(line, "default") || !strings.Contains(line, "overrides MASTERSERVER_PORT and the config file") {
 		t.Fatalf("port flag help = %q", line)
+	}
+}
+
+// Cancelling the setup that the server starts by itself is an error: the
+// server did not start.
+func TestRunRootSetupCancelled(t *testing.T) {
+	opts := testOptions(t)
+	opts.File = writeFile(t, "port: 0\n")
+	oldTerm, oldSetup := stdinIsTerminal, autoSetup
+	t.Cleanup(func() { stdinIsTerminal, autoSetup = oldTerm, oldSetup })
+	stdinIsTerminal = func() bool { return true }
+	for _, tc := range []struct {
+		saved   bool
+		wantErr string
+	}{
+		{false, "setup cancelled; the configuration is still invalid"},
+		{true, ""},
+	} {
+		autoSetup = func(config.Config, string, []string, io.Writer) (bool, error) { return tc.saved, nil }
+		cmd := &cobra.Command{}
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		err := runRoot(cmd, opts, slog.New(slog.DiscardHandler))
+		if tc.wantErr == "" {
+			if err != nil || !strings.Contains(out.String(), "Start master-server again to use it.") {
+				t.Fatalf("saved: runRoot = %v, output %q", err, out.String())
+			}
+			continue
+		}
+		if err == nil || err.Error() != tc.wantErr {
+			t.Fatalf("cancelled: runRoot = %v", err)
+		}
 	}
 }

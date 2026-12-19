@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 
 	"github.com/AlecAivazis/survey/v2"
 	"github.com/AlecAivazis/survey/v2/terminal"
+	"golang.org/x/term"
 
 	"github.com/jbltx/master-server/config"
 )
@@ -75,8 +77,8 @@ func validateStatusPort(val any) error {
 	return nil
 }
 
-// applySetup returns cfg with the answers applied and non-positive
-// expirations replaced by the defaults.
+// applySetup returns cfg with the answers applied and the values setup does
+// not ask for fixed by fixValues.
 func applySetup(cfg config.Config, a setupAnswers) (config.Config, error) {
 	if err := validatePort(a.Port); err != nil {
 		return cfg, err
@@ -100,11 +102,13 @@ func applySetup(cfg config.Config, a setupAnswers) (config.Config, error) {
 		cfg.Database.URL = strings.TrimSpace(a.DatabaseURL)
 		cfg.Database.Name = strings.TrimSpace(a.DatabaseName)
 	}
-	return fixExpirations(cfg), nil
+	return fixValues(cfg), nil
 }
 
-// fixExpirations replaces non-positive expirations with the defaults.
-func fixExpirations(cfg config.Config) config.Config {
+// fixValues replaces non-positive expirations with the defaults, and a
+// ratelimit.burst below 1 with the default when ratelimit.persecond is set.
+// Setup does not ask for these values, so it could not fix them otherwise.
+func fixValues(cfg config.Config) config.Config {
 	def := config.NewDefaultConfig()
 	if cfg.HeartbeatExpiration <= 0 {
 		cfg.HeartbeatExpiration = def.HeartbeatExpiration
@@ -112,8 +116,17 @@ func fixExpirations(cfg config.Config) config.Config {
 	if cfg.ChallengeExpiration <= 0 {
 		cfg.ChallengeExpiration = def.ChallengeExpiration
 	}
+	if cfg.RateLimit.PerSecond > 0 && cfg.RateLimit.Burst < 1 {
+		cfg.RateLimit.Burst = def.RateLimit.Burst
+	}
 	return cfg
 }
+
+// Seams for tests of the automatic setup in runRoot, which needs a terminal.
+var (
+	stdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
+	autoSetup       = runSetup
+)
 
 // errSetupCancelled is returned by askSetup when the user presses Ctrl-C.
 var errSetupCancelled = errors.New("setup cancelled")

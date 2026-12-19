@@ -507,9 +507,22 @@ func (s *Server) handleRegistration(ctx context.Context, from valve.Endpoint, pa
 	if !found || want != info.Challenge {
 		s.stats.badChallenges.Add(1)
 		s.log.Debug("registration with invalid challenge", slog.String("from", from.String()), slog.Bool("pending", found))
-		challenge, ok := s.issueChallenge(ctx, from)
-		if !ok {
-			return nil
+		challenge := want
+		if found {
+			// A wrong challenge must not use up the pending one: anyone can
+			// forge the sender's address. Put the same challenge back and
+			// send it again. Putting it back restarts its expiry time. It is
+			// not a new challenge, so the challenges counter does not grow.
+			if err := s.st.PutChallenge(ctx, from, want); err != nil {
+				s.stats.storeErrors.Add(1)
+				s.log.Error("store challenge", slog.String("from", from.String()), slog.Any("err", err))
+				return nil
+			}
+		} else {
+			var ok bool
+			if challenge, ok = s.issueChallenge(ctx, from); !ok {
+				return nil
+			}
 		}
 		// A sender that asked in the Xash3D FWGS form expects its number back.
 		if echo, ok := s.echoes.get(from); ok {
