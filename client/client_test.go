@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -305,8 +306,8 @@ func TestRunREPL(t *testing.T) {
 	c := dial(t, f)
 	in := "list \\gamedir\\cstrike\nJOIN\nbogus\nhelp\nquit\nSTOP\nLIST\n"
 	var out bytes.Buffer
-	if err := RunREPL(context.Background(), c, strings.NewReader(in), &out); err != nil {
-		t.Fatal(err)
+	if err := RunREPL(context.Background(), c, strings.NewReader(in), &out); !errors.Is(err, ErrCommandFailed) {
+		t.Fatalf("got %v, want ErrCommandFailed (bogus is unknown)", err)
 	}
 	s := out.String()
 	for _, want := range []string{"1.1.1.1:1000\n2.2.2.2:2000\n2 servers\n", "registered ", "unknown command \"bogus\"", "STOP", "quit sent"} {
@@ -333,8 +334,8 @@ func TestRunREPLEOFAndErrors(t *testing.T) {
 	f := newFake(t, func([]byte) []byte { return nil })
 	c := dial(t, f, WithTimeout(20*time.Millisecond), WithRetries(0))
 	var out bytes.Buffer
-	if err := RunREPL(context.Background(), c, strings.NewReader("join\n\nlist"), &out); err != nil {
-		t.Fatal(err)
+	if err := RunREPL(context.Background(), c, strings.NewReader("join\n\nlist"), &out); !errors.Is(err, ErrCommandFailed) {
+		t.Fatalf("got %v, want ErrCommandFailed", err)
 	}
 	if n := strings.Count(out.String(), "error:"); n != 2 {
 		t.Fatalf("want 2 errors, output:\n%s", out.String())
@@ -402,4 +403,84 @@ func TestCancelThenFreshCall(t *testing.T) {
 			t.Fatalf("iteration %d: got %d, %v", k, n, err)
 		}
 	}
+}
+
+func TestRunREPLCancelAtPrompt(t *testing.T) {
+	f := newFake(t, func([]byte) []byte { return nil })
+	c := dial(t, f)
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { pw.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	var out syncBuffer
+	done := make(chan error, 1)
+	go func() { done <- RunREPL(ctx, c, pr, &out) }()
+	for !strings.Contains(out.String(), ">> ") {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("RunREPL did not return after cancel")
+	}
+	if got := out.String(); got != ">> \n" {
+		t.Fatalf("output %q", got)
+	}
+}
+
+func TestRunREPLPipedScriptInOrder(t *testing.T) {
+	f := newFake(t, func([]byte) []byte { return nil })
+	c := dial(t, f)
+	var out bytes.Buffer
+	in := "help\n\nhelp\nHELP\n"
+	if err := RunREPL(context.Background(), c, strings.NewReader(in), &out); err != nil {
+		t.Fatal(err)
+	}
+	want := ">> " + replHelp + ">> >> " + replHelp + ">> " + replHelp + ">> \n"
+	if out.String() != want {
+		t.Fatalf("output %q, want %q", out.String(), want)
+	}
+}
+
+func TestRunREPLFailures(t *testing.T) {
+	f := newFake(t, func([]byte) []byte { return nil })
+	c := dial(t, f, WithTimeout(20*time.Millisecond), WithRetries(0))
+	for _, tc := range []struct {
+		in   string
+		want error
+	}{
+		{"list\nhelp\nSTOP\n", ErrCommandFailed},
+		{"bogus\nhelp", ErrCommandFailed},
+		{"help\n\nSTOP\n", nil},
+		{"help\n", nil},
+	} {
+		var out bytes.Buffer
+		if err := RunREPL(context.Background(), c, strings.NewReader(tc.in), &out); !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
+			t.Errorf("%q: got %v, want %v", tc.in, err, tc.want)
+		}
+		if strings.Count(out.String(), replHelp) != 1 {
+			t.Errorf("%q: later commands did not run:\n%s", tc.in, out.String())
+		}
+	}
+}
+
+// syncBuffer is a bytes.Buffer safe for concurrent use.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }

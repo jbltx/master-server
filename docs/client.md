@@ -82,7 +82,15 @@ The sample server stays listed after the client exits, until it expires (`heartb
 
 ## Exit behaviour
 
-The client exits on `STOP` or at the end of input. Ctrl-C or SIGTERM during a request cancels it. At the prompt, Ctrl-C only takes effect after the next line or the end of input (Ctrl-D), so press Ctrl-D or type `STOP` to leave. A command that fails prints `error: ...` and the client carries on with the next command. The exit status is 0 even when commands failed. It is 1 when the client cannot start, for example when the address does not resolve, and when Ctrl-C stopped it after a command:
+The client exits on `STOP` or at the end of input (Ctrl-D). Ctrl-C or SIGTERM stops it at once, at the prompt or during a request. A command fails when `LIST`, `JOIN` or `QUIT` returns an error, which prints `error: ...`, or when it is unknown, which prints `unknown command ...`. The client then carries on with the next command. `HELP`, empty lines and `STOP` never fail.
+
+| Exit status | When |
+| --- | --- |
+| 0 | `STOP` or end of input, and no command failed. |
+| 1 | `STOP` or end of input after at least one failed command, or the client cannot start. |
+| 130 | Ctrl-C or SIGTERM stopped the client. |
+
+After failed commands, the client prints `error: client: one or more commands failed` on standard error as it exits. When the client cannot start, for example when the address does not resolve, it prints the reason:
 
 ```text
 error: client: resolve "nosuch.invalid:1": lookup nosuch.invalid: no such host
@@ -105,7 +113,7 @@ printf '%s\n' 'JOIN' 'LIST \gamedir\cstrike' 'QUIT' 'LIST' | master-server clien
 >> 
 ```
 
-The prompt is still printed, before each result. Use `printf '%s\n'` or a quoted heredoc, so the shell does not change the backslashes in filters. Because the exit status does not reflect failed commands, check the output for `error:` lines.
+The prompt is still printed, before each result. Use `printf '%s\n'` or a quoted heredoc, so the shell does not change the backslashes in filters. The exit status is 1 when any command failed, so a script can check it. Look for `error:` and `unknown command` lines in the output to see which commands failed.
 
 All commands in one run share one socket, so `JOIN` and `QUIT` act on the same game server.
 
