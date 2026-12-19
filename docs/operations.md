@@ -180,9 +180,9 @@ The server writes logs to standard error, one line per event, as `key=value` tex
 time=2026-12-19T16:20:05.326-05:00 level=INFO msg="server registered" endpoint=127.0.0.1:53249 gamedir=cstrike map=de_dust
 ```
 
-The level is `INFO` by default. `-v` (or `--verbose`) turns on `DEBUG`, which adds a line for every malformed packet and every bad challenge. Debug lines come from senders you do not control, so leave `-v` off in production unless you are looking into a problem.
+The level is `INFO` by default. `-v` (or `--verbose`) turns on `DEBUG`, which adds a line for every heartbeat of a listed server (`server refreshed`), every quit for an address that is not listed, every malformed packet and every bad challenge. Debug lines come from senders you do not control, so leave `-v` off in production unless you are looking into a problem.
 
-A few start-up messages are plain lines, not `key=value` logs: `warning: ...` lines about the config file, `Invalid configuration: ...`, and `error: ...` before an exit with status 1.
+A few start-up messages are plain lines, not `key=value` logs: `warning: ...` lines about the config file, unknown keys, unknown `MASTERSERVER_*` variables and a `database.url` that the memory driver ignores (see [Configuration](configuration.md#unknown-keys-and-variables)), `Invalid configuration: ...`, and `error: ...` before an exit with status 1.
 
 ### Messages
 
@@ -192,8 +192,8 @@ A few start-up messages are plain lines, not `key=value` logs: `warning: ...` li
 | `status page listening` | INFO | the status page is open | nothing |
 | `the status page has no authentication and is reachable from other machines` | WARN | `dashboard.host` is not a loopback address | make sure that is intended; see [Security](#security) |
 | `server registered` | INFO | a new game server is listed | nothing |
-| `server refreshed` | INFO | a listed game server sent a heartbeat; logged on every heartbeat | nothing; this is the busiest line |
-| `server quit` | INFO | a quit packet arrived; `registered=false` means no listed server had that address | nothing |
+| `server refreshed` | DEBUG | a listed game server sent a heartbeat; logged on every heartbeat | nothing; this is the busiest line |
+| `server quit` | INFO, DEBUG | a quit packet arrived. INFO with `registered=true` when a listed server was removed; DEBUG with `registered=false` when no listed server had that address | nothing |
 | `datagrams dropped` | WARN | datagrams were dropped by a rate limit or a full queue | see below |
 | `read error, retrying` | WARN | reading the UDP socket failed; the server retries after `backoff` (5 ms doubling up to 500 ms) | if it repeats, check the network interface |
 | `write reply` | WARN | sending a reply failed | usually the sender's network; check if it repeats |
@@ -267,7 +267,7 @@ These figures are payload bytes, without IP and UDP headers. Turning a limit off
 | `heartbeatexpiration` | `600` | seconds a game server stays listed after its last accepted registration |
 | `challengeexpiration` | `30` | seconds a challenge number stays valid |
 
-To stay listed, a game server must register again before `heartbeatexpiration` passes. Each registration is two steps: it asks for a challenge, then sends its registration with that challenge, within `challengeexpiration` seconds and from the same IP address and port. A challenge can be used once. A registration with a missing, wrong or expired challenge is not accepted; the server replies with a new challenge instead.
+To stay listed, a game server must register again before `heartbeatexpiration` passes. Each registration is two steps: it asks for a challenge, then sends its registration with that challenge, within `challengeexpiration` seconds and from the same IP address and port. A challenge can be used once. A registration with a missing, wrong or expired challenge is not accepted; the server replies with a new challenge instead, in the Xash3D FWGS form when the sender asked for its challenge in that form (see [Protocol](protocol.md#the-registration-exchange)).
 
 Expired servers never appear in lists, on the status page or in counts.
 
@@ -304,7 +304,8 @@ See [Client](client.md#timeouts-and-errors) for the exact messages.
 
 ### The server uses memory although I set a MongoDB URL
 
-- The config file has `database.driver: memory`, as the file written on first run and files saved by `setup` do. A URL alone does not switch the driver while that key is set. Set `database.driver: mongo` (or `MASTERSERVER_DATABASE_DRIVER=mongo`). See [Configuration](configuration.md#storage-drivers).
+- The config file has `database.driver: memory`, as files written on first run by 0.1.0 and 0.1.1, files saved by `setup` with the memory driver and `examples/config.yaml` do. A URL alone does not switch the driver while that key is set. The server prints `warning: database.url is set but database.driver is memory, so the URL is ignored; set database.driver to mongo to use MongoDB` at start. Set `database.driver: mongo` (or `MASTERSERVER_DATABASE_DRIVER=mongo`). See [Configuration](configuration.md#storage-drivers).
+- The variable name is misspelled. The server prints `warning: unknown environment variable ... is ignored` at start.
 - Check: after restarting with `mongo`, the list survives a restart, and a wrong URL makes the server exit with an error naming MongoDB.
 
 ### The status page does not open
@@ -319,6 +320,7 @@ See [Client](client.md#timeouts-and-errors) for the exact messages.
 | Output | Cause |
 | --- | --- |
 | `Invalid configuration: ...` | a bad value; see [Configuration](configuration.md#validation-errors) |
+| `error: invalid configuration from the -p flag or MASTERSERVER_* environment variables; setup cannot fix it, change or unset them` | the file is valid, but `-p` or a variable is not; see [Configuration](configuration.md#when-the-server-runs-setup-by-itself) |
 | `error: config file ...: no such file or directory` | the `-c` file does not exist |
 | `error: decode config: ...` | a value of the wrong type in the file or environment |
 | `error: server: listen "...": ... address already in use` | another process uses the UDP port |

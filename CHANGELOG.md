@@ -2,6 +2,24 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.1.2] - 2026-12-19
+
+### Fixed
+
+- A MongoDB URL set after the first run was ignored, because the file written on first run said `database.driver: memory`. That file now leaves the driver empty, so a URL selects `mongo`. Files written by 0.1.0 and 0.1.1 still say `memory`; see [Configuration](docs/configuration.md#storage-drivers).
+- A `database.url` ignored by the memory driver now gives a warning at start.
+- Unknown keys in the config file and unknown `MASTERSERVER_*` variables were ignored silently. Each now gives a warning at start.
+- `setup` offered and saved values from environment variables and `-p`. It now works on the config file and the defaults only, and after saving it names each `MASTERSERVER_*` variable that overrides the file.
+- When only `-p` or an environment variable made the config invalid, the server ran a setup that could not fix it. It now exits with an error that says so.
+- The `-p` help showed a default of 27010 that was not applied. It now shows none.
+- After a registration with a bad challenge, a sender that asked for its challenge in the Xash3D FWGS form got the new challenge without its echo number. It now gets the 14-byte reply with the number, for up to 1 minute after its request.
+
+### Changed
+
+- `server refreshed` is logged at debug level, not on every heartbeat at info level.
+- `server quit` is logged at info level only when a listed server was removed, and at debug level otherwise.
+- The licence names jbltx as the copyright holder, from 2020.
+
 ## [0.1.1] - 2026-12-19
 
 ### Added
@@ -46,5 +64,6 @@ The first release.
 - The server answers the Xash3D challenge request that carries a number to echo. ([#3](https://github.com/jbltx/master-server/pull/3))
 - The first run could not write its config file, and a cancelled setup was saved anyway. ([#2](https://github.com/jbltx/master-server/pull/2))
 
+[0.1.2]: https://github.com/jbltx/master-server/releases/tag/v0.1.2
 [0.1.1]: https://github.com/jbltx/master-server/releases/tag/v0.1.1
 [0.1.0]: https://github.com/jbltx/master-server/releases/tag/v0.1.0

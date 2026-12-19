@@ -26,7 +26,7 @@ go build -tags nomongo -o master-server .
 A build from a clone has no module version, so `--version` prints `dev`. To stamp a version, set `buildVersion` at link time:
 
 ```sh
-go build -ldflags "-X github.com/jbltx/master-server/cmd.buildVersion=v0.1.1" -o master-server .
+go build -ldflags "-X github.com/jbltx/master-server/cmd.buildVersion=v0.1.2" -o master-server .
 ```
 
 The [`Dockerfile`](../Dockerfile) does this with its `VERSION` build argument. Release binaries do not need it: they are built from the tag, and Go reads the version from the build info. See [deployment](deployment.md) for the container and the systemd service.
@@ -160,7 +160,7 @@ These are visible in the code:
 
 1. Add the field to `Config` in [`config/config.go`](../config/config.go).
 2. Set its default in `NewDefaultConfig` in [`config/default.go`](../config/default.go). If it mirrors a `server` constant, use the constant; `TestDefaultsMatchServer` checks the existing ones.
-3. Add a `v.SetDefault` line in `loadConfig` in [`cmd/config.go`](../cmd/config.go), so the environment variable works without a config file.
+3. In [`cmd/config.go`](../cmd/config.go), add the key to `configKeys` and a `v.SetDefault` line in `loadConfig`. `configKeys` sets which `MASTERSERVER_*` variables are read and which file keys load without an unknown-key warning.
 4. Check the value in `Config.Validate`, with a case in `TestValidate` in [`config/config_test.go`](../config/config_test.go).
 5. If the setup should ask for it, change `setupDefaults`, `applySetup` and `askSetup` in [`cmd/setup.go`](../cmd/setup.go).
 6. Use it in `serve` in [`cmd/root.go`](../cmd/root.go).
@@ -199,8 +199,8 @@ Steps:
    ```sh
    git checkout develop
    git pull
-   git tag v0.1.1
-   git push origin v0.1.1
+   git tag v0.1.2
+   git push origin v0.1.2
    ```
 
 4. Check the release page and the archives.

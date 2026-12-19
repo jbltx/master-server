@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/viper"
@@ -29,6 +30,111 @@ type loadOptions struct {
 	HomeDir string    // user home directory; empty when unknown
 	ExeDir  string    // directory of the executable; empty when unknown
 	Warn    io.Writer // receives non-fatal warnings; nil discards them
+	Environ []string  // environment as KEY=value; nil means os.Environ()
+	// FileOnly leaves the environment and the -p flag out, so the result
+	// holds only the config file and the defaults. Setup uses it.
+	FileOnly bool
+}
+
+// configKeys are the keys loadConfig reads, in the order of the file.
+var configKeys = []string{
+	"port", "host", "heartbeatexpiration", "challengeexpiration", "pagesize",
+	"ratelimit.persecond", "ratelimit.burst", "ratelimit.global",
+	"dashboard.port", "dashboard.host",
+	"database.driver", "database.url", "database.name",
+}
+
+// envVarName returns the MASTERSERVER_* variable of a config key.
+func envVarName(key string) string {
+	return envPrefix + "_" + strings.ToUpper(strings.ReplaceAll(key, ".", "_"))
+}
+
+// environ returns opts.Environ, or os.Environ() when it is nil.
+func (opts loadOptions) environ() []string {
+	if opts.Environ == nil {
+		return os.Environ()
+	}
+	return opts.Environ
+}
+
+// envOverrides returns the known MASTERSERVER_* variables set to a
+// non-empty value in the environment, as config key to value.
+func envOverrides(environ []string) map[string]string {
+	vars := map[string]string{}
+	for _, kv := range environ {
+		name, val, _ := strings.Cut(kv, "=")
+		vars[name] = val
+	}
+	out := map[string]string{}
+	for _, k := range configKeys {
+		if val := vars[envVarName(k)]; val != "" {
+			out[k] = val
+		}
+	}
+	return out
+}
+
+// overrideVarNames returns the names of the known MASTERSERVER_* variables
+// set in environ, in the order of configKeys.
+func overrideVarNames(environ []string) []string {
+	set := envOverrides(environ)
+	var names []string
+	for _, k := range configKeys {
+		if _, ok := set[k]; ok {
+			names = append(names, envVarName(k))
+		}
+	}
+	return names
+}
+
+// unknownEnvVars returns the MASTERSERVER_* variables in environ that match
+// no config key, sorted. MASTERSERVER_TEST_* variables are left out.
+func unknownEnvVars(environ []string) []string {
+	known := map[string]bool{}
+	for _, k := range configKeys {
+		known[envVarName(k)] = true
+	}
+	var out []string
+	for _, kv := range environ {
+		name, _, _ := strings.Cut(kv, "=")
+		if !strings.HasPrefix(name, envPrefix+"_") || strings.HasPrefix(name, envPrefix+"_TEST_") || known[name] {
+			continue
+		}
+		out = append(out, name)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// unknownFileKeys returns the keys of the YAML file at path, nested keys
+// joined with dots and lower-cased, that are neither config keys nor the
+// legacy domain key, sorted.
+func unknownFileKeys(path string) ([]string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]any
+	if err := yaml.Unmarshal(data, &m); err != nil {
+		return nil, err
+	}
+	var out []string
+	var walk func(prefix string, m map[string]any)
+	walk = func(prefix string, m map[string]any) {
+		for k, val := range m {
+			key := prefix + strings.ToLower(k)
+			if sub, ok := val.(map[string]any); ok && !slices.Contains(configKeys, key) {
+				walk(key+".", sub)
+				continue
+			}
+			if key != "domain" && !slices.Contains(configKeys, key) {
+				out = append(out, key)
+			}
+		}
+	}
+	walk("", m)
+	slices.Sort(out)
+	return out, nil
 }
 
 // defaultConfigPath returns ~/.master-server/config.yaml, or "" without a home.
@@ -85,8 +191,11 @@ func configPathInUse(opts loadOptions) (string, error) {
 
 // loadConfig builds the configuration from, in decreasing precedence, the
 // port flag, MASTERSERVER_* environment variables, the config file and the
-// defaults. When no file exists and none was given, it writes the defaults
-// to ~/.master-server/config.yaml; a failure to do so is only a warning.
+// defaults. With opts.FileOnly it reads only the file and the defaults.
+// When no file exists and none was given, it writes the defaults, with an
+// empty database driver, to ~/.master-server/config.yaml; a failure to do so
+// is only a warning. It warns about unknown keys in the file, unknown
+// MASTERSERVER_* variables, and a database URL the memory driver ignores.
 // The returned config is not validated.
 func loadConfig(opts loadOptions) (config.Config, error) {
 	warn := opts.Warn
@@ -110,9 +219,6 @@ func loadConfig(opts loadOptions) (config.Config, error) {
 	v.SetDefault("database.driver", "")
 	v.SetDefault("database.url", def.Database.URL)
 	v.SetDefault("database.name", def.Database.Name)
-	v.SetEnvPrefix(envPrefix)
-	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
-	v.AutomaticEnv()
 
 	file, err := findConfigFile(opts)
 	if err != nil {
@@ -127,15 +233,35 @@ func loadConfig(opts loadOptions) (config.Config, error) {
 		if v.InConfig("domain") {
 			fmt.Fprintf(warn, "warning: %s: the domain key is no longer used; host sets the listen address (default %s)\n", file, def.Host)
 		}
+		unknown, err := unknownFileKeys(file)
+		if err != nil {
+			return config.Config{}, fmt.Errorf("read config file %s: %w", file, err)
+		}
+		for _, k := range unknown {
+			fmt.Fprintf(warn, "warning: %s: unknown key %s is ignored\n", file, k)
+		}
 	} else if p := defaultConfigPath(opts.HomeDir); p != "" {
-		if err := writeConfigFile(p, def, true); err != nil {
+		// The driver is left empty so that a database URL set later, in
+		// the file or the environment, selects mongo.
+		firstRun := def
+		firstRun.Database.Driver = ""
+		if err := writeConfigFile(p, firstRun, true); err != nil {
 			fmt.Fprintf(warn, "warning: could not write the default config file: %v\n", err)
 		}
 	} else {
 		fmt.Fprintln(warn, "warning: no home directory, running with the default config")
 	}
-	if opts.PortSet {
-		v.Set("port", opts.Port)
+	if !opts.FileOnly {
+		environ := opts.environ()
+		for k, val := range envOverrides(environ) {
+			v.Set(k, val)
+		}
+		for _, name := range unknownEnvVars(environ) {
+			fmt.Fprintf(warn, "warning: unknown environment variable %s is ignored\n", name)
+		}
+		if opts.PortSet {
+			v.Set("port", opts.Port)
+		}
 	}
 	var cfg config.Config
 	if err := v.Unmarshal(&cfg); err != nil {
@@ -143,6 +269,9 @@ func loadConfig(opts loadOptions) (config.Config, error) {
 	}
 	if strings.TrimSpace(cfg.Database.Driver) == "" {
 		cfg.Database.Driver = cfg.Database.EffectiveDriver()
+	}
+	if cfg.Database.EffectiveDriver() == config.DriverMemory && cfg.Database.URL != "" {
+		fmt.Fprintln(warn, "warning: database.url is set but database.driver is memory, so the URL is ignored; set database.driver to mongo to use MongoDB")
 	}
 	return cfg, nil
 }

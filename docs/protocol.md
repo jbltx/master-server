@@ -269,7 +269,7 @@ sequenceDiagram
 - A challenge is valid for the challenge expiration given to the store (`store.Options.ChallengeExpiration`; the command's default is 30 seconds). See [configuration](configuration.md).
 - A challenge is used once. The master removes it when a registration arrives from that sender (`TakeChallenge`), whether it matches or not.
 - The registration must come from the same address and port that received the challenge, and carry the same number. The master compares only the challenge; it does not check other keys.
-- When the challenge is missing, expired or wrong, the master counts a bad challenge, does not register the server, and sends a new 10-byte challenge reply to the sender. This reply has no echo number, even for a sender that used the Xash3D FWGS form.
+- When the challenge is missing, expired or wrong, the master counts a bad challenge, does not register the server, and sends a new challenge reply to the sender. The reply is the 14-byte form, carrying the sender's echo number, when that sender (same address and port) sent its latest challenge request in the Xash3D FWGS form less than 1 minute before. Otherwise it is the 10-byte form. The master forgets the number when that sender sends a plain or old Xash challenge request, registers successfully, or sends a quit. It keeps the number in the server process, not in the store, so a master process that did not see the challenge request answers with the 10-byte form. See [architecture](architecture.md#the-echo-table) for the limits.
 - When the challenge is right, the master stores the server's details and its heartbeat time (`UpsertServer`). A registration from an address and port already listed is a refresh: it replaces the details and the time.
 - To stay listed, a game server repeats the whole exchange before the heartbeat expiration (`store.Options.HeartbeatExpiration`; the command's default is 600 seconds). A server not refreshed for that long is no longer listed.
 - A quit from the same address and port removes the server at once. A quit from an address that is not listed does nothing.
@@ -316,7 +316,7 @@ From [`valve/valve.go`](../valve/valve.go). The `os` key is lower-cased when par
 
 | Code | Constant | Platform |
 | --- | --- | --- |
-| `w` | `Windows` | Microsoft Windows |
+| `w` | `Windows` | Windows |
 | `l` | `Linux` | Linux |
 | `o` | `OSX` | macOS |
 
@@ -344,6 +344,7 @@ Accepted without a source:
 - The quit packet with a trailing `00`.
 - The registration keys `appid`, `gametype`, `gamedata` and `name`.
 - The layouts of the list request and the list reply, which no golden test covers.
+- The echo number in the new challenge sent after a bad challenge. It was not tested against a Xash3D FWGS game server.
 
 ## See also
 

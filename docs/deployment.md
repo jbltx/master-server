@@ -45,7 +45,7 @@ The status page has no authentication. Keep `dashboard.host` on `127.0.0.1`, or 
 From a [release](https://github.com/jbltx/master-server/releases): each archive is named `master-server_<version>_<os>_<arch>.tar.gz` (`.zip` on Windows), where `<version>` is the tag without its `v`. The `master-server-nomongo_...` archives hold a binary built without the MongoDB driver. Check the archive against `checksums.txt`, then install the binary:
 
 ```sh
-version=0.1.1
+version=0.1.2
 curl -LO "https://github.com/jbltx/master-server/releases/download/v${version}/master-server_${version}_linux_amd64.tar.gz"
 curl -LO "https://github.com/jbltx/master-server/releases/download/v${version}/checksums.txt"
 sha256sum -c checksums.txt --ignore-missing
@@ -111,7 +111,7 @@ The dynamic user is not root, so it must be able to read the config file. The si
    MASTERSERVER_DATABASE_URL=mongodb://master:secret@db.example.internal:27017/?tls=true
    ```
 
-   The driver must be set: `config.yaml` says `driver: memory`, and a URL does not override that. You can set `driver` and `name` in `config.yaml` instead. The unit reads this file if it exists (`EnvironmentFile=-/etc/master-server/environment`).
+   The driver must be set: `config.yaml` copied from the example says `driver: memory`, and a URL does not override that; the server would print `warning: database.url is set but database.driver is memory, so the URL is ignored; set database.driver to mongo to use MongoDB` and use `memory`. You can set `driver` and `name` in `config.yaml` instead. The unit reads this file if it exists (`EnvironmentFile=-/etc/master-server/environment`).
 
 4. Install the unit, then enable and start it:
 
@@ -128,7 +128,7 @@ The dynamic user is not root, so it must be able to read the config file. The si
    journalctl -u master-server -f
    ```
 
-   A good start logs `master server listening` with the address.
+   A good start logs `master server listening` with the address. Start-up warnings, such as an unknown key in the file, an unknown `MASTERSERVER_*` variable or a URL the memory driver ignores, appear in the journal as plain `warning: ...` lines. See [Operations](operations.md#logs).
 
 6. After a change to the config or environment file, restart the service. The process reads its configuration once at start and does not reload it:
 
@@ -149,8 +149,8 @@ If you set `port` or `dashboard.port` below 1024, the unit's empty `CapabilityBo
 No image is published to a registry. Build it yourself from the [`Dockerfile`](../Dockerfile) at the repository root:
 
 ```sh
-docker build --build-arg VERSION=0.1.1 -t master-server:0.1.1 .
-docker build --build-arg VERSION=0.1.1 --build-arg TAGS=nomongo -t master-server:0.1.1-nomongo .
+docker build --build-arg VERSION=0.1.2 -t master-server:0.1.2 .
+docker build --build-arg VERSION=0.1.2 --build-arg TAGS=nomongo -t master-server:0.1.2-nomongo .
 ```
 
 `VERSION` is what `--version` and the status page show: the image prints `master-server version <VERSION>`, or `master-server version dev` without the argument. `TAGS=nomongo` leaves the MongoDB driver out. The image is based on `gcr.io/distroless/static-debian12:nonroot`: it runs as a non-root user and carries CA certificates for MongoDB over TLS.
@@ -162,10 +162,10 @@ docker run -d --name master-server --network host \
   -e MASTERSERVER_DATABASE_DRIVER=mongo \
   -e MASTERSERVER_DATABASE_URL='mongodb://master:secret@db.example.internal:27017/?tls=true' \
   -e MASTERSERVER_DATABASE_NAME=masterserver \
-  master-server:0.1.1
+  master-server:0.1.2
 ```
 
-Set `MASTERSERVER_DATABASE_DRIVER=mongo` explicitly. Without `-c`, the process writes a default config file under its home directory in the container on first start, with `driver: memory`; on the next start that file is read, and a URL alone no longer switches to MongoDB.
+Set `MASTERSERVER_DATABASE_DRIVER=mongo` explicitly. Without `-c`, the process writes a default config file under its home directory in the container on first start. That file leaves the driver empty, so a URL alone selects MongoDB, but a file kept from 0.1.0 or 0.1.1, or one saved by `setup` with the memory driver, says `driver: memory`, and then the URL is ignored with a warning. Setting the driver explicitly does not depend on which file is there.
 
 With `--read-only`, the process cannot write that file. It prints `warning: could not write the default config file: ... read-only file system` and runs on the defaults and the environment.
 
@@ -174,7 +174,7 @@ With a mounted config file:
 ```sh
 docker run -d --name master-server --network host \
   -v /etc/master-server/config.yaml:/etc/master-server/config.yaml:ro \
-  master-server:0.1.1 -c /etc/master-server/config.yaml
+  master-server:0.1.2 -c /etc/master-server/config.yaml
 ```
 
 The process runs as uid 65532, so the mounted file must be readable by that uid.
@@ -196,7 +196,7 @@ To reach the status page from the host:
     -p 127.0.0.1:8080:8080/tcp \
     -e MASTERSERVER_DASHBOARD_PORT=8080 \
     -e MASTERSERVER_DASHBOARD_HOST=0.0.0.0 \
-    master-server:0.1.1
+    master-server:0.1.2
   ```
 
   The page then listens on every interface in the container (the log shows `status page listening addr=[::]:8080`), and the server logs a warning that it is reachable from other machines; here only the host's loopback can reach it, at `http://127.0.0.1:8080/api/status`.
@@ -215,7 +215,7 @@ After a restart the list is empty, and no challenge is pending. A registration t
 
 The `mongo` driver keeps state in MongoDB, so a restart does not empty the list. Set:
 
-- `database.driver` to `mongo`, explicitly. The example file and the file written on first start both say `memory`, and a URL does not override that;
+- `database.driver` to `mongo`, explicitly. An empty driver with a URL selects `mongo`, but the example file and files written on first start by 0.1.0 and 0.1.1 say `memory`, and a URL does not override that (the server prints a warning and uses `memory`);
 - `database.url` to the [connection string](https://www.mongodb.com/docs/manual/reference/connection-string/);
 - `database.name` to the database name.
 
