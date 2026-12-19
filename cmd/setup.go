@@ -196,8 +196,10 @@ func setupErr(err error) error {
 
 // runSetup prompts, then saves the result to path with mode 0600. A
 // cancelled setup prints a message, saves nothing and returns nil. The
-// boolean reports whether the config was saved.
-func runSetup(cfg config.Config, path string, out io.Writer) (bool, error) {
+// boolean reports whether the config was saved. After saving it prints a
+// note for each name in overrides, the MASTERSERVER_* variables set in the
+// environment, which take precedence over the saved file.
+func runSetup(cfg config.Config, path string, overrides []string, out io.Writer) (bool, error) {
 	newCfg, err := askSetup(cfg, out)
 	if errors.Is(err, errSetupCancelled) {
 		fmt.Fprintln(out, "Setup cancelled.")
@@ -206,6 +208,12 @@ func runSetup(cfg config.Config, path string, out io.Writer) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("interactive setup: %w", err)
 	}
+	return saveSetup(newCfg, path, overrides, out)
+}
+
+// saveSetup validates cfg, saves it to path and prints the notes of
+// runSetup. The boolean reports whether the config was saved.
+func saveSetup(newCfg config.Config, path string, overrides []string, out io.Writer) (bool, error) {
 	if err := newCfg.Validate(); err != nil {
 		return false, err
 	}
@@ -213,5 +221,8 @@ func runSetup(cfg config.Config, path string, out io.Writer) (bool, error) {
 		return false, fmt.Errorf("save config: %w", err)
 	}
 	fmt.Fprintf(out, "Configuration saved to %s.\n", path)
+	for _, name := range overrides {
+		fmt.Fprintf(out, "Note: %s is set in the environment and overrides the config file.\n", name)
+	}
 	return true, nil
 }

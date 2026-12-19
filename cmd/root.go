@@ -92,7 +92,8 @@ func NewRootCmd() *cobra.Command {
 			return runRoot(cmd, flags.options(cmd), logger)
 		},
 	}
-	root.Flags().Uint16VarP(&flags.port, "port", "p", config.NewDefaultConfig().Port, "UDP port to listen on (overrides the config file)")
+	// The flag has no default: without it the configured port is used.
+	root.Flags().Uint16VarP(&flags.port, "port", "p", 0, "UDP port to listen on; overrides MASTERSERVER_PORT and the config file")
 	addConfigFileFlag(root, &flags)
 	root.Flags().BoolVarP(&verbose, "verbose", "v", false, "log at debug level")
 	root.AddCommand(newSetupCmd(&flags), newClientCmd())
@@ -107,6 +108,16 @@ func runRoot(cmd *cobra.Command, opts loadOptions, logger *slog.Logger) error {
 	if err := cfg.Validate(); err != nil {
 		out := cmd.ErrOrStderr()
 		fmt.Fprintf(out, "Invalid configuration: %v\n", err)
+		fileOpts := opts
+		fileOpts.FileOnly, fileOpts.Warn = true, nil
+		fileCfg, err := loadConfig(fileOpts)
+		if err != nil {
+			return err
+		}
+		if fileCfg.Validate() == nil {
+			// Setup edits only the file, which is already valid.
+			return errors.New("invalid configuration from the -p flag or MASTERSERVER_* environment variables; setup cannot fix it, change or unset them")
+		}
 		if !term.IsTerminal(int(os.Stdin.Fd())) {
 			return errors.New("invalid configuration; run master-server setup in a terminal or fix the config file")
 		}
@@ -114,7 +125,7 @@ func runRoot(cmd *cobra.Command, opts loadOptions, logger *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		saved, err := runSetup(cfg, path, cmd.OutOrStdout())
+		saved, err := runSetup(fileCfg, path, overrideVarNames(opts.environ()), cmd.OutOrStdout())
 		if err != nil {
 			return err
 		}
@@ -213,6 +224,7 @@ func newSetupCmd(flags *configFlags) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			opts := flags.options(cmd)
+			opts.FileOnly = true
 			cfg, err := loadConfig(opts)
 			if err != nil {
 				return err
@@ -221,7 +233,7 @@ func newSetupCmd(flags *configFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_, err = runSetup(cfg, path, cmd.OutOrStdout())
+			_, err = runSetup(cfg, path, overrideVarNames(opts.environ()), cmd.OutOrStdout())
 			return err
 		},
 	}
