@@ -37,15 +37,15 @@ The page lists at most 1000 servers. Beyond that the list is cut and `truncated`
 
 - The page only reads. It cannot change the server or its list.
 - It has no authentication. Anyone who can reach the port sees the list of servers and the counters.
-- It listens on `127.0.0.1` by default, so only the same machine can reach it. To reach it from elsewhere, set `dashboard.host` to another address, or put it behind a reverse proxy that adds authentication. `dashboard.host` accepts IPv4 and IPv6 addresses.
+- It listens on `127.0.0.1` by default, so only the same machine can reach it. To reach it from elsewhere, set `dashboard.host` to another address, or put it behind a reverse proxy that adds authentication. `dashboard.host` accepts IPv4 and IPv6 addresses. An IPv4 address listens on IPv4 only, and an IPv6 address on IPv6 only.
 - When `dashboard.host` is not a loopback address, the server logs this warning at start:
 
   ```text
   level=WARN msg="the status page has no authentication and is reachable from other machines" host=0.0.0.0
-  level=INFO msg="status page listening" addr=[::]:8080
+  level=INFO msg="status page listening" addr=0.0.0.0:8080
   ```
 
-  `0.0.0.0` means every interface. The log shows that listen address as `[::]`.
+  `0.0.0.0` means every IPv4 interface. The page is not reachable over IPv6 then; use `::` for every IPv6 interface.
 
 - Every response carries these headers:
 
@@ -165,7 +165,7 @@ The counters start at 0 when the server starts. They are not saved.
 | `malformed` | Malformed | a datagram is empty, starts with an unknown byte, or is a list request, challenge request, registration or quit packet that does not parse |
 | `store_errors` | Store errors | a read or write to the storage driver fails while handling a packet |
 | `list_requests` | List requests | a list reply is built; a client that reads several pages counts once per page |
-| `challenges` | Challenges issued | a challenge is issued, including the new one sent after a bad challenge |
+| `challenges` | Challenges issued | a new challenge is issued, including the one sent after a registration when none was pending; the pending challenge sent again after a wrong one does not count |
 | `registrations` | Registrations | a registration adds a server that was not listed, or whose entry had expired |
 | `refreshes` | Refreshes | a registration updates a server that was listed |
 | `bad_challenges` | Bad challenges | a registration has no pending challenge for its address, or the wrong one |
@@ -205,7 +205,7 @@ A few start-up messages are plain lines, not `key=value` logs: `warning: ...` li
 | `empty datagram dropped` | DEBUG | an empty datagram | nothing |
 | `unknown packet dropped` | DEBUG | the first byte is not a known request; `first` is its value | nothing, unless it is your game server |
 | `malformed list request`, `malformed challenge request`, `malformed registration`, `malformed quit dropped` | DEBUG | a packet that does not parse | check the sender if it is your game server |
-| `registration with invalid challenge` | DEBUG | a registration without the right challenge; `pending=false` means none was pending; the server replies with a new challenge | see [Troubleshooting](#my-game-server-is-not-listed) |
+| `registration with invalid challenge` | DEBUG | a registration without the right challenge; `pending=false` means none was pending and the server replies with a new challenge; `pending=true` means it was wrong and the server sends the pending challenge again | see [Troubleshooting](#my-game-server-is-not-listed) |
 
 The status page also logs errors of its HTTP server at WARN.
 
@@ -231,7 +231,7 @@ A datagram over a limit is dropped without a reply and counted in `global_limite
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `ratelimit.persecond` | `10` | steady datagrams per second per address |
-| `ratelimit.burst` | `60` | datagrams one address may send at once; `0` acts as `1` |
+| `ratelimit.burst` | `60` | datagrams one address may send at once; at least `1` when `ratelimit.persecond` is set |
 | `ratelimit.global` | `5000` | steady datagrams per second in total; the global burst is one second's worth |
 
 Set `ratelimit.persecond` or `ratelimit.global` to `0` to turn that limit off.
@@ -267,7 +267,7 @@ These figures are payload bytes, without IP and UDP headers. Turning a limit off
 | `heartbeatexpiration` | `600` | seconds a game server stays listed after its last accepted registration |
 | `challengeexpiration` | `30` | seconds a challenge number stays valid |
 
-To stay listed, a game server must register again before `heartbeatexpiration` passes. Each registration is two steps: it asks for a challenge, then sends its registration with that challenge, within `challengeexpiration` seconds and from the same IP address and port. A challenge can be used once. A registration with a missing, wrong or expired challenge is not accepted; the server replies with a new challenge instead, in the Xash3D FWGS form when the sender asked for its challenge in that form (see [Protocol](protocol.md#the-registration-exchange)).
+To stay listed, a game server must register again before `heartbeatexpiration` passes. Each registration is two steps: it asks for a challenge, then sends its registration with that challenge, within `challengeexpiration` seconds and from the same IP address and port. A challenge registers at most once: a matching registration uses it up. A registration with a missing, wrong or expired challenge is not accepted. When the challenge is wrong, the server keeps the pending one, restarts its expiry time and sends it again, so a forged packet cannot throw away the challenge of the real game server. When none is pending, the server replies with a new challenge. Either reply is in the Xash3D FWGS form when the sender asked for its challenge in that form (see [Protocol](protocol.md#the-registration-exchange)).
 
 Expired servers never appear in lists, on the status page or in counts.
 
@@ -320,6 +320,7 @@ See [Client](client.md#timeouts-and-errors) for the exact messages.
 | Output | Cause |
 | --- | --- |
 | `Invalid configuration: ...` | a bad value; see [Configuration](configuration.md#validation-errors) |
+| `error: setup cancelled; the configuration is still invalid` | the config was invalid, the server started setup, and you pressed Ctrl-C; see [Configuration](configuration.md#when-the-server-runs-setup-by-itself) |
 | `error: invalid configuration from the -p flag or MASTERSERVER_* environment variables; setup cannot fix it, change or unset them` | the file is valid, but `-p` or a variable is not; see [Configuration](configuration.md#when-the-server-runs-setup-by-itself) |
 | `error: config file ...: no such file or directory` | the `-c` file does not exist |
 | `error: decode config: ...` | a value of the wrong type in the file or environment |

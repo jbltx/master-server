@@ -360,11 +360,14 @@ func TestRegistrationWrongChallenge(t *testing.T) {
 	addr := start(t, st)
 	c := rawConn(t, addr)
 	first := challengeOf(t, exchange(t, c, valve.MarshalChallengeRequest(), time.Second))
-	fresh := challengeOf(t, exchange(t, c, registrationPacket(first+1), time.Second))
+	again := challengeOf(t, exchange(t, c, registrationPacket(first+1), time.Second))
+	if again != first {
+		t.Fatalf("wrong registration got challenge %d, want the pending %d", again, first)
+	}
 	if l := listed(t, st); len(l) != 0 {
 		t.Fatalf("listed after wrong challenge: %v", l)
 	}
-	registerRaw(t, c, st, fresh)
+	registerRaw(t, c, st, first)
 }
 
 func TestRegistrationNoPendingChallenge(t *testing.T) {

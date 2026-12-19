@@ -267,9 +267,10 @@ sequenceDiagram
 
 - The master records the challenge it sends for the sender's address and port (`PutChallenge`). A new challenge request replaces the previous one.
 - A challenge is valid for the challenge expiration given to the store (`store.Options.ChallengeExpiration`; the command's default is 30 seconds). See [configuration](configuration.md).
-- A challenge is used once. The master removes it when a registration arrives from that sender (`TakeChallenge`), whether it matches or not.
+- A challenge registers at most once. The master takes it from the store when a registration arrives from that sender (`TakeChallenge`). A matching registration uses it up.
+- When a challenge is pending but the registration carries another number, the master puts the same challenge back (`PutChallenge`) and sends it again. Putting it back restarts its expiry time. So a registration with a forged source address and a wrong number does not throw away the challenge the real sender is about to answer. The `challenges` counter does not count this reply, since no new challenge was issued; `bad_challenges` does. When the store fails to put it back, the master counts a store error, logs it and sends no reply.
 - The registration must come from the same address and port that received the challenge, and carry the same number. The master compares only the challenge; it does not check other keys.
-- When the challenge is missing, expired or wrong, the master counts a bad challenge, does not register the server, and sends a new challenge reply to the sender. The reply is the 14-byte form, carrying the sender's echo number, when that sender (same address and port) sent its latest challenge request in the Xash3D FWGS form less than 1 minute before. Otherwise it is the 10-byte form. The master forgets the number when that sender sends a plain or old Xash challenge request, registers successfully, or sends a quit. It keeps the number in the server process, not in the store, so a master process that did not see the challenge request answers with the 10-byte form. See [architecture](architecture.md#the-echo-table) for the limits.
+- When the challenge is missing, expired or wrong, the master counts a bad challenge, does not register the server, and sends a challenge reply to the sender: the pending challenge when one is pending, otherwise a new one. The reply is the 14-byte form, carrying the sender's echo number, when that sender (same address and port) sent its latest challenge request in the Xash3D FWGS form less than 1 minute before. Otherwise it is the 10-byte form. The master forgets the number when that sender sends a plain or old Xash challenge request, registers successfully, or sends a quit. It keeps the number in the server process, not in the store, so a master process that did not see the challenge request answers with the 10-byte form. See [architecture](architecture.md#the-echo-table) for the limits.
 - When the challenge is right, the master stores the server's details and its heartbeat time (`UpsertServer`). A registration from an address and port already listed is a refresh: it replaces the details and the time.
 - To stay listed, a game server repeats the whole exchange before the heartbeat expiration (`store.Options.HeartbeatExpiration`; the command's default is 600 seconds). A server not refreshed for that long is no longer listed.
 - A quit from the same address and port removes the server at once. A quit from an address that is not listed does nothing.
@@ -344,7 +345,7 @@ Accepted without a source:
 - The quit packet with a trailing `00`.
 - The registration keys `appid`, `gametype`, `gamedata` and `name`.
 - The layouts of the list request and the list reply, which no golden test covers.
-- The echo number in the new challenge sent after a bad challenge. It was not tested against a Xash3D FWGS game server.
+- The echo number in the challenge reply sent after a bad challenge. It was not tested against a Xash3D FWGS game server.
 
 ## See also
 

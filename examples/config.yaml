@@ -41,7 +41,8 @@ ratelimit:
   # Datagrams per second accepted from one IPv4 address. 0 turns this limit
   # off; must not be negative. Env: MASTERSERVER_RATELIMIT_PERSECOND
   persecond: 10
-  # Datagrams one address may send at once. Must not be negative.
+  # Datagrams one address may send at once. At least 1 when persecond is
+  # above 0; must not be negative.
   # Env: MASTERSERVER_RATELIMIT_BURST
   burst: 60
   # Datagrams per second accepted from all senders together. 0 turns this

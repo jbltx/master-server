@@ -59,11 +59,22 @@ func TestSetupDefaults(t *testing.T) {
 	}
 }
 
-func TestFixExpirations(t *testing.T) {
+func TestFixValues(t *testing.T) {
 	cfg := config.Config{HeartbeatExpiration: 5, ChallengeExpiration: 0}
-	got := fixExpirations(cfg)
+	got := fixValues(cfg)
 	if got.HeartbeatExpiration != 5 || got.ChallengeExpiration != config.NewDefaultConfig().ChallengeExpiration {
 		t.Fatalf("got %+v", got)
+	}
+	for _, tc := range []struct {
+		in, want config.RateLimitConfig
+	}{
+		{config.RateLimitConfig{PerSecond: 2, Burst: 0}, config.RateLimitConfig{PerSecond: 2, Burst: config.NewDefaultConfig().RateLimit.Burst}},
+		{config.RateLimitConfig{PerSecond: 2, Burst: 1}, config.RateLimitConfig{PerSecond: 2, Burst: 1}},
+		{config.RateLimitConfig{PerSecond: 0, Burst: 0}, config.RateLimitConfig{PerSecond: 0, Burst: 0}},
+	} {
+		if got := fixValues(config.Config{RateLimit: tc.in}).RateLimit; got != tc.want {
+			t.Errorf("fixValues(%+v) = %+v, want %+v", tc.in, got, tc.want)
+		}
 	}
 }
 

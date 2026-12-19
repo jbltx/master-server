@@ -26,7 +26,7 @@ go build -tags nomongo -o master-server .
 A build from a clone has no module version, so `--version` prints `dev`. To stamp a version, set `buildVersion` at link time:
 
 ```sh
-go build -ldflags "-X github.com/jbltx/master-server/cmd.buildVersion=v0.1.2" -o master-server .
+go build -ldflags "-X github.com/jbltx/master-server/cmd.buildVersion=v0.1.3" -o master-server .
 ```
 
 The [`Dockerfile`](../Dockerfile) does this with its `VERSION` build argument. Release binaries do not need it: they are built from the tag, and Go reads the version from the build info. See [deployment](deployment.md) for the container and the systemd service.
@@ -199,8 +199,8 @@ Steps:
    ```sh
    git checkout develop
    git pull
-   git tag v0.1.2
-   git push origin v0.1.2
+   git tag -a v0.1.3 -m "v0.1.3"
+   git push origin v0.1.3
    ```
 
 4. Check the release page and the archives.

@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 
 	"github.com/jbltx/master-server/client"
 	"github.com/jbltx/master-server/config"
@@ -118,20 +117,22 @@ func runRoot(cmd *cobra.Command, opts loadOptions, logger *slog.Logger) error {
 			// Setup edits only the file, which is already valid.
 			return errors.New("invalid configuration from the -p flag or MASTERSERVER_* environment variables; setup cannot fix it, change or unset them")
 		}
-		if !term.IsTerminal(int(os.Stdin.Fd())) {
+		if !stdinIsTerminal() {
 			return errors.New("invalid configuration; run master-server setup in a terminal or fix the config file")
 		}
 		path, err := configPathInUse(opts)
 		if err != nil {
 			return err
 		}
-		saved, err := runSetup(fileCfg, path, overrideVarNames(opts.environ()), cmd.OutOrStdout())
+		saved, err := autoSetup(fileCfg, path, overrideVarNames(opts.environ()), cmd.OutOrStdout())
 		if err != nil {
 			return err
 		}
-		if saved {
-			fmt.Fprintln(cmd.OutOrStdout(), "Start master-server again to use it.")
+		if !saved {
+			// Cancelled: the server did not start, so do not exit 0.
+			return errors.New("setup cancelled; the configuration is still invalid")
 		}
+		fmt.Fprintln(cmd.OutOrStdout(), "Start master-server again to use it.")
 		return nil
 	}
 	return serve(cmd.Context(), cfg, logger)
@@ -255,7 +256,16 @@ func newClientCmd() *cobra.Command {
 			defer cl.Close()
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			return client.RunREPL(ctx, cl, cmd.InOrStdin(), cmd.OutOrStdout())
+			err = client.RunREPL(ctx, cl, cmd.InOrStdin(), cmd.OutOrStdout())
+			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+				// Ctrl-C or SIGTERM ended the session: exit like a shell
+				// does after an interrupt, without an error line.
+				// os.Exit skips the deferred calls, so run them first.
+				stop()
+				cl.Close()
+				os.Exit(130)
+			}
+			return err
 		},
 	}
 	c.Flags().DurationVar(&timeout, "timeout", 3*time.Second, "time to wait for each reply")

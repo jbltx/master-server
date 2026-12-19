@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -323,4 +324,117 @@ func TestListenAndServe(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("ListenAndServe did not return within a second")
 	}
+}
+
+func TestListenNetwork(t *testing.T) {
+	for addr, want := range map[string]string{
+		"0.0.0.0:80":           "tcp4",
+		"127.0.0.1:80":         "tcp4",
+		"[::ffff:10.0.0.1]:80": "tcp4",
+		"[::]:80":              "tcp6",
+		"[::1]:80":             "tcp6",
+		"localhost:80":         "tcp",
+		":80":                  "tcp",
+		"nonsense":             "tcp",
+	} {
+		if got := listenNetwork(addr); got != want {
+			t.Errorf("listenNetwork(%q) = %q, want %q", addr, got, want)
+		}
+	}
+}
+
+// lockedBuffer is a bytes.Buffer safe for a logger and a test to share.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// serveFamily starts a status page on host with a free port and returns the
+// address it logged.
+func serveFamily(t *testing.T, host string) string {
+	t.Helper()
+	var logs lockedBuffer
+	s := New(Config{Store: newStore(t), Logger: slog.New(slog.NewJSONHandler(&logs, nil))})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.ListenAndServe(ctx, net.JoinHostPort(host, "0")) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		var line struct{ Addr string }
+		if json.Unmarshal([]byte(logs.String()), &line) == nil && line.Addr != "" {
+			return line.Addr
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("no listen line in %q", logs.String())
+	return ""
+}
+
+func reachable(addr string) bool {
+	c, err := net.DialTimeout("tcp", addr, time.Second)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
+
+// An IPv4 host listens on IPv4 only.
+func TestListenIPv4Only(t *testing.T) {
+	addr := serveFamily(t, "0.0.0.0")
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || host != "0.0.0.0" {
+		t.Fatalf("listen address %q", addr)
+	}
+	if !reachable(net.JoinHostPort("127.0.0.1", port)) {
+		t.Fatal("not reachable over IPv4")
+	}
+	if hasIPv6Loopback() && reachable(net.JoinHostPort("::1", port)) {
+		t.Fatal("reachable over IPv6")
+	}
+}
+
+// An IPv6 host listens on IPv6 only.
+func TestListenIPv6Only(t *testing.T) {
+	if !hasIPv6Loopback() {
+		t.Skip("no IPv6 loopback")
+	}
+	addr := serveFamily(t, "::")
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || host != "::" {
+		t.Fatalf("listen address %q", addr)
+	}
+	if !reachable(net.JoinHostPort("::1", port)) {
+		t.Fatal("not reachable over IPv6")
+	}
+	if reachable(net.JoinHostPort("127.0.0.1", port)) {
+		t.Fatal("reachable over IPv4")
+	}
+}
+
+func hasIPv6Loopback() bool {
+	ln, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		return false
+	}
+	ln.Close()
+	return true
 }

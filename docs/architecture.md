@@ -84,7 +84,7 @@ Counters are `atomic.Uint64` values. `Stats` reads each one and is safe from any
 
 ## The echo table
 
-[`server/echo.go`](../server/echo.go) remembers, per sender address and port, the echo number of that sender's latest challenge request in the Xash3D FWGS form. After a registration with a missing, expired or wrong challenge, the fresh challenge goes back in the 14-byte form with that number; without an entry it goes back in the 10-byte form. See [protocol](protocol.md#the-registration-exchange).
+[`server/echo.go`](../server/echo.go) remembers, per sender address and port, the echo number of that sender's latest challenge request in the Xash3D FWGS form. After a registration with a missing, expired or wrong challenge, the challenge reply (a new challenge, or the pending one sent again after a wrong one) goes back in the 14-byte form with that number; without an entry it goes back in the 10-byte form. See [protocol](protocol.md#the-registration-exchange).
 
 - A challenge request in the Xash3D FWGS form writes the entry. A plain or old Xash challenge request, a successful registration and a quit remove it.
 - An entry expires 1 minute after it was written (`echoTTL`).
