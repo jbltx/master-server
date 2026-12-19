@@ -84,6 +84,10 @@ type Server struct {
 
 	stats counters
 
+	// echoes remembers the echo number of each sender's latest Xash3D FWGS
+	// challenge request; see echoTable.
+	echoes *echoTable
+
 	// readFrom replaces conn.ReadFromUDP when set; tests use it to inject read errors.
 	readFrom func(conn *net.UDPConn, buf []byte) (int, *net.UDPAddr, error)
 }
@@ -148,6 +152,7 @@ func New(st store.Store, opts ...Option) *Server {
 		rate:           DefaultRateLimit,
 		burst:          DefaultRateBurst,
 		globalRate:     DefaultGlobalRateLimit,
+		echoes:         newEchoTable(maxEchoEntries, echoTTL, nil),
 	}
 	for _, o := range opts {
 		o(s)
@@ -441,6 +446,11 @@ func (s *Server) handleChallengeRequest(ctx context.Context, from valve.Endpoint
 		s.log.Debug("malformed challenge request", slog.String("from", from.String()), slog.Any("err", err))
 		return nil
 	}
+	if req.HasEcho {
+		s.echoes.put(from, req.Echo)
+	} else {
+		s.echoes.forget(from)
+	}
 	challenge, ok := s.issueChallenge(ctx, from)
 	if !ok {
 		return nil
@@ -501,6 +511,10 @@ func (s *Server) handleRegistration(ctx context.Context, from valve.Endpoint, pa
 		if !ok {
 			return nil
 		}
+		// A sender that asked in the Xash3D FWGS form expects its number back.
+		if echo, ok := s.echoes.get(from); ok {
+			return valve.MarshalChallengeResponseEcho(challenge, echo)
+		}
 		return valve.MarshalChallengeResponse(challenge)
 	}
 	created, err := s.st.UpsertServer(ctx, from, info)
@@ -509,26 +523,30 @@ func (s *Server) handleRegistration(ctx context.Context, from valve.Endpoint, pa
 		s.log.Error("upsert server", slog.String("from", from.String()), slog.Any("err", err))
 		return nil
 	}
-	msg := "server refreshed"
+	s.echoes.forget(from)
+	msg, level := "server refreshed", slog.LevelDebug
 	if created {
-		msg = "server registered"
+		msg, level = "server registered", slog.LevelInfo
 		s.stats.registrations.Add(1)
 	} else {
 		s.stats.refreshes.Add(1)
 	}
-	s.log.Info(msg, slog.String("endpoint", from.String()), slog.String("gamedir", info.GameDir), slog.String("map", info.Map))
+	s.log.Log(ctx, level, msg, slog.String("endpoint", from.String()), slog.String("gamedir", info.GameDir), slog.String("map", info.Map))
 	return nil
 }
 
 func (s *Server) handleQuit(ctx context.Context, from valve.Endpoint) {
+	s.echoes.forget(from)
 	deleted, err := s.st.DeleteServer(ctx, from)
 	if err != nil {
 		s.stats.storeErrors.Add(1)
 		s.log.Error("delete server", slog.String("from", from.String()), slog.Any("err", err))
 		return
 	}
+	level := slog.LevelDebug // anyone can send a quit for an unlisted address
 	if deleted {
 		s.stats.quits.Add(1)
+		level = slog.LevelInfo
 	}
-	s.log.Info("server quit", slog.String("endpoint", from.String()), slog.Bool("registered", deleted))
+	s.log.Log(ctx, level, "server quit", slog.String("endpoint", from.String()), slog.Bool("registered", deleted))
 }
