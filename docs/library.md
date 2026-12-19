@@ -358,7 +358,7 @@ import (
 )
 ```
 
-In your own module, put the driver in its own package, without the `testing` and `storetest` imports, and the test in a `_test.go` file next to it. To use the driver from the `master-server` command, add a blank import in [`cmd/drivers.go`](../cmd/drivers.go) and accept the name in `config.Validate`; see [development](development.md#add-a-store-driver).
+In your own module, put the driver in its own package, without the `testing` and `storetest` imports, and the test in a `_test.go` file next to it. To use the driver from the `master-server` command, add a blank import in [`cmd/drivers.go`](../cmd/drivers.go) and accept the name in `config.Validate`; see [development](development.md#a-store-driver).
 
 ## Stability
 
