@@ -82,6 +82,17 @@ Counters are `atomic.Uint64` values. `Stats` reads each one and is safe from any
 - When an address not in the table arrives and an idle interval (burst / rate) has passed since the last sweep, the table is swept: entries whose bucket has refilled to full are removed, because a fresh bucket behaves the same. Sweeps run at most once per idle interval.
 - Addresses that still find the table full share one overflow bucket with the same rate and burst.
 
+## The echo table
+
+[`server/echo.go`](../server/echo.go) remembers, per sender address and port, the echo number of that sender's latest challenge request in the Xash3D FWGS form. After a registration with a missing, expired or wrong challenge, the fresh challenge goes back in the 14-byte form with that number; without an entry it goes back in the 10-byte form. See [protocol](protocol.md#the-registration-exchange).
+
+- A challenge request in the Xash3D FWGS form writes the entry. A plain or old Xash challenge request, a successful registration and a quit remove it.
+- An entry expires 1 minute after it was written (`echoTTL`).
+- The table holds at most 65536 endpoints (`maxEchoEntries`), because source addresses can be spoofed.
+- When a new endpoint arrives and a minute has passed since the last sweep, expired entries are removed. Sweeps run at most once a minute.
+- If the table is still full, the new endpoint is not stored, and that sender gets the 10-byte form.
+- The table lives in the process, not in the store. When several processes share one database, a process that did not see the challenge request answers with the 10-byte form.
+
 ## The store
 
 [`store/store.go`](../store/store.go) defines the interface. Implementations must be safe for concurrent use.
@@ -154,7 +165,9 @@ Counters are `atomic.Uint64` values. `Stats` reads each one and is safe from any
 
 - Config precedence, highest first: the `-p` flag, `MASTERSERVER_*` environment variables, the config file, the defaults ([`cmd/config.go`](../cmd/config.go), `loadConfig`).
 - The config file is the `-c` file, which must exist; otherwise `~/.master-server/config.yaml`; otherwise `config.yaml` next to the executable. When none exists and `-c` was not given, the defaults are written to `~/.master-server/config.yaml`.
-- An invalid config starts the interactive setup in a terminal, and is an error otherwise.
+- `loadConfig` warns about unknown keys in the file, unknown `MASTERSERVER_*` variables, and a `database.url` the memory driver ignores. The file written on first run leaves `database.driver` empty.
+- `setup` loads the file and the defaults only (`FileOnly`): environment variables and `-p` are not offered and not saved. After saving, it prints a note for each known variable that is set.
+- An invalid config starts the interactive setup in a terminal, and is an error otherwise. When the file and the defaults are valid on their own, the invalid value comes from `-p` or the environment, so the command exits with an error without running setup.
 - `serve` opens the store, creates the server with the logger, rate limits and page size from the config, and listens.
 - With the status page on, `runBoth` runs the UDP server and the status page under one context. When one returns an error, the other is cancelled. It returns after both have returned, with the first error.
 - The version shown by `--version` and the status page is `buildVersion` when it is set at link time with `-ldflags "-X github.com/jbltx/master-server/cmd.buildVersion=<version>"`, else the module version from the build info, else `dev`. The Dockerfile sets it.

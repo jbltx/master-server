@@ -18,9 +18,10 @@ RUN CGO_ENABLED=0 go build -tags "${TAGS}" -trimpath \
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/master-server /usr/local/bin/master-server
 # Without -c, the binary writes a default config under $HOME
-# (/home/nonroot/.master-server) on first start, with database.driver set to
-# memory. MASTERSERVER_* variables override it; for MongoDB set
-# MASTERSERVER_DATABASE_DRIVER=mongo too, a URL alone is not enough.
+# (/home/nonroot/.master-server) on first start, with database.driver empty,
+# so a database URL selects mongo. MASTERSERVER_* variables override it; for
+# MongoDB set MASTERSERVER_DATABASE_DRIVER=mongo too, so that an older file
+# that says memory does not win.
 # Mount a file and pass -c to use your own.
 EXPOSE 27010/udp
 ENTRYPOINT ["/usr/local/bin/master-server"]

@@ -55,7 +55,7 @@ ls -la ~/.master-server
 ```text
 drwx------  3 you  staff   96 Dec 19 16:20 .
 drwxr-xr-x  3 you  staff   96 Dec 19 16:20 ..
--rw-------  1 you  staff  246 Dec 19 16:20 config.yaml
+-rw-------  1 you  staff  242 Dec 19 16:20 config.yaml
 ```
 
 [Configuration](configuration.md) explains every key in it.

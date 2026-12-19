@@ -63,9 +63,10 @@ dashboard:
 # --- Storage -----------------------------------------------------------------
 
 database:
-  # memory or mongo. memory keeps everything in the process and loses it on
-  # restart. To use MongoDB, set this to mongo explicitly: setting url alone,
-  # here or in the environment, does not change it from memory.
+  # memory, mongo, or empty. memory keeps everything in the process and loses
+  # it on restart. Empty means mongo when url is set and memory otherwise. With
+  # memory here, a url, here or in the environment, is ignored with a warning:
+  # to use MongoDB, set this to mongo.
   # Env: MASTERSERVER_DATABASE_DRIVER
   driver: memory
   # MongoDB connection string. Required with mongo. It can hold credentials:
