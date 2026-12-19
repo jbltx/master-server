@@ -2,6 +2,21 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.1.3] - 2026-12-19
+
+### Fixed
+
+- A registration with a wrong challenge used up the pending challenge, so a packet with a forged source address could throw away the challenge of a real game server. The pending challenge is now kept and sent again; see [Protocol](docs/protocol.md#the-registration-exchange).
+- With `dashboard.host` set to an IPv4 address such as `0.0.0.0`, the status page also listened on IPv6. An IPv4 address now listens on IPv4 only, and an IPv6 address on IPv6 only.
+- Ctrl-C during the setup that the server starts for an invalid config exited with status 0. It now exits with status 1.
+- In `client`, Ctrl-C at the prompt only took effect after the next line. It now stops the client at once.
+
+### Changed
+
+- `ratelimit.burst: 0` with `ratelimit.persecond` above 0 is now invalid. It was accepted and acted as 1. Set `burst` to 1 or more; see [Configuration](docs/configuration.md#upgrading-from-an-older-config-file).
+- `client` exits with status 1 when a command failed during the session, and with status 130 after Ctrl-C or SIGTERM; see [Client](docs/client.md#exit-behaviour).
+- `client.RunREPL` returns the new `client.ErrCommandFailed` at `STOP` or end of input when a command failed. It returned nil.
+
 ## [0.1.2] - 2026-12-19
 
 ### Fixed
@@ -64,6 +79,7 @@ The first release.
 - The server answers the Xash3D challenge request that carries a number to echo. ([#3](https://github.com/jbltx/master-server/pull/3))
 - The first run could not write its config file, and a cancelled setup was saved anyway. ([#2](https://github.com/jbltx/master-server/pull/2))
 
+[0.1.3]: https://github.com/jbltx/master-server/releases/tag/v0.1.3
 [0.1.2]: https://github.com/jbltx/master-server/releases/tag/v0.1.2
 [0.1.1]: https://github.com/jbltx/master-server/releases/tag/v0.1.1
 [0.1.0]: https://github.com/jbltx/master-server/releases/tag/v0.1.0
