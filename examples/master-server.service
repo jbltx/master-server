@@ -1,0 +1,49 @@
+# systemd unit for master-server. See docs/deployment.md.
+#
+# Install:
+#   install -m 0644 examples/master-server.service /etc/systemd/system/
+#   systemctl daemon-reload
+#   systemctl enable --now master-server
+
+[Unit]
+Description=Master server for Valve's legacy Master Server Query Protocol
+Documentation=https://github.com/jbltx/master-server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+# The config file must be readable by the dynamic user: keep it 0644 and
+# free of secrets.
+ExecStart=/usr/local/bin/master-server -c /etc/master-server/config.yaml
+# Optional secrets, such as MASTERSERVER_DATABASE_URL. systemd reads this
+# file as root before dropping privileges, so it can be 0600 root:root.
+EnvironmentFile=-/etc/master-server/environment
+Restart=on-failure
+RestartSec=5s
+# SIGTERM is the default stop signal; the process handles it and exits.
+
+# Run as a transient unprivileged user. The default port is above 1024, so no
+# capabilities are needed.
+DynamicUser=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+
+# Hardening. The process writes nothing to disk when started with -c.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+# AF_INET for the UDP socket, the status page and MongoDB; AF_INET6 for DNS
+# and MongoDB hosts reached over IPv6; AF_UNIX for local name resolution.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

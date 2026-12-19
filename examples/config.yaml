@@ -1,0 +1,84 @@
+# master-server configuration, every key at its default value.
+#
+# Copy this file to /etc/master-server/config.yaml and run
+#   master-server -c /etc/master-server/config.yaml
+#
+# Every key can also be set with an environment variable: prefix
+# MASTERSERVER_, upper case, dots replaced by underscores. Precedence is:
+# the -p flag, then the environment, then this file, then the defaults.
+# The process reads this file once at start; restart it after a change.
+
+# --- UDP server --------------------------------------------------------------
+
+# UDP port game servers and clients send to. 1 to 65535.
+# Env: MASTERSERVER_PORT. The -p flag overrides it.
+port: 27010
+
+# IPv4 address literal to listen on. 0.0.0.0 listens on every interface.
+# Hostnames and IPv6 addresses are rejected.
+# Env: MASTERSERVER_HOST
+host: 0.0.0.0
+
+# --- Expiration --------------------------------------------------------------
+
+# Seconds after its last heartbeat before a game server is dropped from lists.
+# Must be positive. Env: MASTERSERVER_HEARTBEATEXPIRATION
+heartbeatexpiration: 600
+
+# Seconds a challenge number handed to a game server stays valid.
+# Must be positive. Env: MASTERSERVER_CHALLENGEEXPIRATION
+challengeexpiration: 30
+
+# --- List replies ------------------------------------------------------------
+
+# Servers per list reply. 1 to 231. Env: MASTERSERVER_PAGESIZE
+pagesize: 231
+
+# --- Rate limits -------------------------------------------------------------
+
+# Datagrams over a limit are dropped without a reply.
+ratelimit:
+  # Datagrams per second accepted from one IPv4 address. 0 turns this limit
+  # off; must not be negative. Env: MASTERSERVER_RATELIMIT_PERSECOND
+  persecond: 10
+  # Datagrams one address may send at once. Must not be negative.
+  # Env: MASTERSERVER_RATELIMIT_BURST
+  burst: 60
+  # Datagrams per second accepted from all senders together. 0 turns this
+  # limit off; must not be negative. Env: MASTERSERVER_RATELIMIT_GLOBAL
+  global: 5000
+
+# --- Status page -------------------------------------------------------------
+
+# Read-only HTTP status page. It has no authentication.
+dashboard:
+  # TCP port of the status page. 0 turns it off.
+  # Env: MASTERSERVER_DASHBOARD_PORT
+  port: 0
+  # IP address literal to listen on when the page is on. Keep it on loopback
+  # unless something in front of it authenticates.
+  # Env: MASTERSERVER_DASHBOARD_HOST
+  host: 127.0.0.1
+
+# --- Storage -----------------------------------------------------------------
+
+database:
+  # memory or mongo. memory keeps everything in the process and loses it on
+  # restart. To use MongoDB, set this to mongo explicitly: setting url alone,
+  # here or in the environment, does not change it from memory.
+  # Env: MASTERSERVER_DATABASE_DRIVER
+  driver: memory
+  # MongoDB connection string. Required with mongo. It can hold credentials:
+  # keep this file readable only by the service, or set it in the environment.
+  # Env: MASTERSERVER_DATABASE_URL
+  url: ""
+  # MongoDB database name. Required with mongo.
+  # Env: MASTERSERVER_DATABASE_NAME
+  name: ""
+
+# Example MongoDB setup (needs a binary built without -tags nomongo):
+#
+# database:
+#   driver: mongo
+#   url: mongodb://master:CHANGE_ME@db.example.internal:27017/?authSource=admin&tls=true
+#   name: masterserver

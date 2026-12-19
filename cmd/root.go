@@ -33,8 +33,17 @@ func Execute() error {
 	return NewRootCmd().Execute()
 }
 
-// version returns the module version from the build info, or "dev".
+// buildVersion is set at link time with
+// -ldflags "-X github.com/jbltx/master-server/cmd.buildVersion=<version>",
+// for builds that have no module version, such as container images.
+var buildVersion string
+
+// version returns buildVersion when set, else the module version from the
+// build info, or "dev".
 func version() string {
+	if buildVersion != "" {
+		return buildVersion
+	}
 	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
 		return bi.Main.Version
 	}
