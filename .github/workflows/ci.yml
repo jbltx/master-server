@@ -50,3 +50,49 @@ jobs:
           if go list -deps -tags nomongo . | grep mongo-driver; then
             exit 1
           fi
+
+  deploy-examples:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build the image and check its version
+        run: |
+          set -euo pipefail
+          docker build --build-arg VERSION=ci -t master-server:ci .
+          out="$(docker run --rm master-server:ci --version)"
+          echo "$out"
+          if [ "$out" != "master-server version ci" ]; then
+            echo "::error::Expected 'master-server version ci', got '$out'"
+            exit 1
+          fi
+      - name: Install the binary and the example config
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go build -trimpath -o master-server .
+          sudo install -m 0755 master-server /usr/local/bin/master-server
+          sudo install -d -m 0755 /etc/master-server
+          sudo install -m 0644 examples/config.yaml /etc/master-server/config.yaml
+      - name: Verify the systemd unit
+        # systemd-analyze verify exits non-zero on some errors, but only warns
+        # (exit 0) about unknown or invalid directives. It can also print
+        # lines about other units installed on the runner. So fail on a
+        # non-zero exit or on any line that names this unit file, and ignore
+        # lines about other units.
+        run: |
+          set -uo pipefail
+          out="$(systemd-analyze verify examples/master-server.service 2>&1)"
+          status=$?
+          echo "$out"
+          if [ "$status" -ne 0 ]; then
+            echo "::error::systemd-analyze verify exited with $status"
+            exit 1
+          fi
+          if grep -q 'master-server.service' <<<"$out"; then
+            echo "::error::systemd-analyze verify reported problems in master-server.service"
+            exit 1
+          fi
